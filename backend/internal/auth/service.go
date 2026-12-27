@@ -96,6 +96,33 @@ RETURNING attempts <= $2`, bucket, maximum, seconds).Scan(&allowed)
 	return allowed, err
 }
 
+// PruneExpired removes stale rate-limit buckets and expired auth sessions,
+// access tokens, and challenges so the auth tables stay bounded. The API calls
+// it periodically (and once at startup); it is safe to run concurrently from
+// multiple instances because every statement is idempotent.
+func (s *Service) PruneExpired(ctx context.Context) error {
+	// Every rate-limit window is at most one hour, so anything untouched for a
+	// day would be reset on its next use anyway.
+	if _, err := s.DB.Exec(ctx, `DELETE FROM auth_rate_limits WHERE window_started_at < now() - interval '24 hours'`); err != nil {
+		return fmt.Errorf("prune rate limits: %w", err)
+	}
+	// auth_sessions.replaced_by references auth_sessions(id), so clear links
+	// from remaining rows before deleting expired sessions.
+	if _, err := s.DB.Exec(ctx, `UPDATE auth_sessions SET replaced_by = NULL WHERE replaced_by IN (SELECT id FROM auth_sessions WHERE expires_at < now() - interval '7 days')`); err != nil {
+		return fmt.Errorf("clear replaced sessions: %w", err)
+	}
+	if _, err := s.DB.Exec(ctx, `DELETE FROM auth_sessions WHERE expires_at < now() - interval '7 days'`); err != nil {
+		return fmt.Errorf("prune sessions: %w", err)
+	}
+	if _, err := s.DB.Exec(ctx, `DELETE FROM auth_access_tokens WHERE expires_at < now() - interval '1 day'`); err != nil {
+		return fmt.Errorf("prune access tokens: %w", err)
+	}
+	if _, err := s.DB.Exec(ctx, `DELETE FROM auth_challenges WHERE expires_at < now() - interval '1 day'`); err != nil {
+		return fmt.Errorf("prune challenges: %w", err)
+	}
+	return nil
+}
+
 func (s *Service) VerifyEmail(ctx context.Context, rawToken string) error {
 	if len(rawToken) < 40 {
 		return fmt.Errorf("invalid verification token")

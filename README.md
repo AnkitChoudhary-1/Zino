@@ -29,21 +29,25 @@ Authentication and the social core are implemented:
 - Comment likes, clickable `@mentions` and `#hashtags`, and `@mention` autocomplete across comments, DMs, and post captions
 - Real-time notifications (SSE live banners + Firebase Cloud Messaging off-app push) with **notification edit/delete sync** (data-only FCM updates active DM notifications silently on edit and cancels them on unsend)
 - Active Status (live green dot + persisted `last_active_at`) with reciprocal **Show Active Status** privacy toggle in Profile settings
-- Rich Instagram-style DMs: instant SSE message delivery, animated typing indicator, swipe-to-reply with haptic threshold, custom Zino hold menu (wink-bubble reactions, spotlight clone, quick grid), reply jump with highlight, `"New messages"` unread divider, photo & **video DMs** (up to 25 MB MP4/MOV/WebM with full-screen playback), and message forwarding with a coral brand-colored sheet
+- Rich Instagram-style DMs: instant SSE message delivery, animated typing indicator, swipe-to-reply with haptic threshold, custom Zino hold menu (wink-bubble reactions, spotlight clone, quick grid), reply jump with highlight, `"New messages"` unread divider, photo, **video, and voice DMs** (up to 25 MB for video), in-conversation search, and message forwarding with a coral brand-colored sheet
 - Post details, authenticated post image retrieval, and paginated liker lists
-- Idempotent post likes, like/comment counts on every post, and comments (1–1,000 characters) with keyset pagination and owner-only deletion
+- Idempotent post likes, like/comment counts on every post, and comments and replies (1–1,000 characters) with keyset pagination and owner-only deletion
 - Following feed (self plus followed accounts) and global Explore feed ordered newest first with keyset cursor pagination
 - In-app notifications for likes, comments, and new follows, with unread counts, mark-one/mark-all read, and cleanup when likes, follows, comments, or posts are removed
 - One-to-one private text messaging: idempotent conversation creation by username, inbox ordered by latest message with unread counts, chronological history with older-message keyset pagination, read receipts, and block-aware thread deletion
-- Private Altare U3 media bucket: post images stream through the authenticated, visibility-checked API; avatars use 24-hour presigned URLs
+- Private S3 media bucket: post, DM, story, and carousel media stream through the authenticated, visibility-checked API; avatars use 24-hour presigned URLs
 - Flutter Cupertino flows for signup, verification, reset, login, Following/Explore feeds, Discover search, create post, post details/caption editing/likes/comments, Activity notifications with an unread badge, profiles/follow requests/private accounts, follow lists, profile editing with avatar, blocking/reporting, saved posts, active sessions, secure token storage, and a Messages inbox/chat (with unread badge on Feed and Message buttons on profiles)
 - Automatic Flutter access-token renewal and startup session restoration
+- Ephemeral stories (image or video, 24-hour expiry, viewer lists, emoji reactions) with a 15-minute server cleanup sweep and an hourly auth-table cleanup sweep (run once at startup, then hourly)
+- Public post share links (`/p/{token}`) with Open Graph previews, 7-day expiry, hashed tokens, and owner revocation; DM post sharing inside a conversation
+- Comment replies (`parent_id`), voice/audio DMs, in-conversation message search, and per-kind notification preferences (likes, comments, follows, DMs)
+- Token-protected operator admin dashboard (`/admin`) and JSON API for overview metrics, user lookup, manual verification, and recent activity
 
 Validation passes with `go test ./...`, `go vet ./...`, `flutter analyze`, and `flutter test`. PostgreSQL integration tests pass against a disposable PostgreSQL 17 instance with `TEST_DATABASE_URL` set.
 
 ### Social API
 
-All social endpoints require `Authorization: Bearer <access_token>`:
+All `/v1` endpoints require `Authorization: Bearer <access_token>` unless noted; the public share pages under `/p/{token}` require no authentication:
 
 | Method | Path | Purpose |
 | --- | --- | --- |
@@ -51,6 +55,7 @@ All social endpoints require `Authorization: Bearer <access_token>`:
 | `PATCH` | `/v1/me` | Update `username`, `display_name`, `bio`, or `is_private` |
 | `GET` | `/v1/me/export` | Export the current user's data as JSON (no password hash, tokens, or media bytes; 3/hour limit) |
 | `DELETE` | `/v1/me` | Permanently delete the current account, owned data, sessions, and stored media (`{"password": "..."}`; 5/15 min limit) |
+| `GET` / `PATCH` | `/v1/me/notification-prefs` | Read or update notification toggles (`likes`, `comments`, `follows`, `dms`; omitted fields are unchanged) |
 | `PUT` / `DELETE` | `/v1/me/avatar` | Upload (`multipart/form-data` field `image`) or remove the current user's avatar |
 | `GET` | `/v1/profiles/{username}` | Profile, privacy, follow/request, block, and content-access state |
 | `POST` / `DELETE` | `/v1/profiles/{username}/follow` | Follow, request access, unfollow, or cancel a pending request (`204`) |
@@ -73,12 +78,13 @@ All social endpoints require `Authorization: Bearer <access_token>`:
 | `POST` | `/v1/conversations` | Get or create the direct conversation with a username (`{"username": "..."}`) |
 | `GET` | `/v1/conversations/{id}` | Conversation metadata and peer profile |
 | `GET` | `/v1/conversations/{id}/messages?limit=&cursor=` | Message history newest first with keyset pagination, replies, reactions, and media metadata |
+| `GET` | `/v1/conversations/{id}/search?q=` | Search the caller's message history in a conversation (up to 30 results) |
 | `POST` | `/v1/conversations/{id}/messages` | Send a message (`{"body": "...", "reply_to_id": "..."}`, 1–2,000 characters) |
-| `POST` | `/v1/conversations/{id}/media` | Upload a photo or video DM (`multipart/form-data` field `media` or `image`, up to 25 MB for MP4/MOV/WebM) |
-| `GET` | `/v1/messages/{id}/media` | Authenticated, participant-checked photo/video DM bytes (`private, no-store`) |
+| `POST` | `/v1/conversations/{id}/media` | Upload a photo, video, or voice message DM (`multipart/form-data`: field `media` or `image`, optional `kind=audio`, `caption`, `reply_to_id`; up to 25 MB) |
+| `GET` | `/v1/messages/{id}/media` | Authenticated, participant-checked photo, video, or audio DM bytes (`private, no-store`) |
 | `PATCH` | `/v1/messages/{id}` | Sender-only edit for text messages within 15 minutes (`{"body": "..."}`; updates active FCM notification) |
 | `DELETE` | `/v1/messages/{id}` | Sender-only unsend (clears body/media, removes S3 object, and cancels active FCM notification) |
-| `POST` | `/v1/messages/{id}/forward` | Forward a text, image, video, or shared-post message to another conversation |
+| `POST` | `/v1/messages/{id}/forward` | Forward a text, image, video, audio, or shared-post message to another conversation |
 | `PUT` / `DELETE` | `/v1/messages/{id}/reaction` | Set (`{"emoji": "..."}`) or remove the viewer's emoji reaction on a message |
 | `POST` | `/v1/conversations/{id}/typing` | Broadcast an ephemeral typing indicator to the peer (`204`) |
 | `POST` | `/v1/conversations/{id}/read` | Mark incoming messages in a conversation read (`204`) |
@@ -86,6 +92,10 @@ All social endpoints require `Authorization: Bearer <access_token>`:
 | `POST` | `/v1/posts` | Create a post from `multipart/form-data` with `images` (up to 10 photos/GIFs) or `image` and optional `caption` |
 | `GET` | `/v1/posts/{id}` | Fetch one visible post |
 | `PATCH` | `/v1/posts/{id}` | Owner-only caption update (`{"caption": "..."}`) |
+| `POST` | `/v1/posts/{id}/share` | Share a visible post (`{"channel": "external"\|"message", "recipient_username": "..."}`; external mints a 7-day public link for public accounts) |
+| `DELETE` | `/v1/posts/{id}/share-links` | Owner-only revocation of all share links for a post (`204`) |
+| `GET` | `/p/{token}` | Public share preview page (HTML, or JSON when `Accept: application/json`); requires no auth |
+| `GET` | `/p/{token}/image` | Public share image while the token is valid, unrevoked, and the author is public/active |
 | `GET` | `/v1/posts/{id}/image` | Authenticated, visibility-checked primary post image/GIF bytes (`private, no-store`) |
 | `GET` | `/v1/posts/{id}/media/{index}` | Authenticated, visibility-checked carousel media item bytes (`private, no-store`) |
 | `DELETE` | `/v1/posts/{id}` | Delete an owned post and its media |
@@ -93,10 +103,28 @@ All social endpoints require `Authorization: Bearer <access_token>`:
 | `GET` | `/v1/posts/{id}/likes?limit=&cursor=` | Paginated list of users who liked a visible post |
 | `POST` / `DELETE` | `/v1/posts/{id}/bookmark` | Save or unsave a visible post (idempotent, `204`) |
 | `GET` | `/v1/posts/{id}/comments?limit=&cursor=` | List comments oldest first with keyset pagination |
-| `POST` | `/v1/posts/{id}/comments` | Add a comment (`{"body": "..."}`, 1–1,000 characters) |
+| `POST` | `/v1/posts/{id}/comments` | Add a comment or reply (`{"body": "...", "parent_id": "..."}`; 1–1,000 characters) |
 | `PUT` / `DELETE` | `/v1/comments/{id}/like` | Like or unlike a comment (`{"like_count": n}`) |
 | `DELETE` | `/v1/comments/{id}` | Delete an owned comment or one on an owned post |
 | `POST` | `/v1/reports` | Report a `user`, `post`, or `comment` with a reason |
+| `POST` | `/v1/stories` | Create a story (`multipart/form-data`: field `media` or `image`, optional `caption`; 30/15 min limit) |
+| `GET` | `/v1/stories/tray` | Active stories grouped by visible user |
+| `GET` | `/v1/users/{id}/stories` | Active stories for one user that the viewer may see |
+| `GET` | `/v1/stories/{id}/media` | Authenticated story media bytes (`Range` supported for video) |
+| `POST` | `/v1/stories/{id}/view` | Mark a story viewed (`204`) |
+| `POST` / `DELETE` | `/v1/stories/{id}/react` | Set (`{"emoji": "..."}`) or remove the caller's story reaction (`204`) |
+| `GET` | `/v1/stories/{id}/viewers` | Owner-only list of story viewers |
+| `DELETE` | `/v1/stories/{id}` | Delete an owned story (`204`) |
+
+Admin JSON endpoints use the `X-Admin-Token` header (or a bearer token equal to `ADMIN_TOKEN`); `/admin` serves a static HTML shell that prompts for the token and calls those endpoints. When `ADMIN_TOKEN` is unset, admin JSON routes return `503 admin_not_configured`:
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/admin` | Self-contained operator dashboard (enter the admin token in the page) |
+| `GET` | `/v1/admin/overview` | Aggregate user, post, message, story, report, and signup metrics |
+| `GET` | `/v1/admin/users?q=` | Search users for moderation (up to 200) |
+| `POST` | `/v1/admin/users/{id}/verify` | Set or clear the verified badge (`{"verified": true\|false}`) |
+| `GET` | `/v1/admin/activity` | Recent signups, posts, messages, and reports |
 
 Page size defaults to 20 (maximum 50). Feed, Explore, bookmarks, profile-post, liker, follow-request, and follower-list cursors are opaque keyset tokens; post/follow lists run descending. Post responses include `like_count`, `comment_count`, `liked`, and `bookmarked`. Post profile models include `is_private`, `follow_requested`, and `can_view_content`; `is_blocked` indicates that the viewer blocked the profile. User search returns profiles ordered by rank then username; its cursor is opaque over `(rank, username)`. Search treats `%` and `_` as literal characters. Errors use `invalid_query` for an empty or overlong query and `invalid_cursor` for a malformed cursor. Notification cursors are opaque keyset tokens ordered by `(created_at, id)` descending.
 
@@ -115,7 +143,7 @@ Post images are streamed by the API so access can be revoked when privacy or blo
 - Hosting: AWS EC2 `t4g.small` (ARM64, Ubuntu 26.04 LTS, 20 GiB gp3) in Mumbai (`ap-south-1`), Elastic IP `16.4.64.9`
 - Reverse proxy: Caddy 2 (automatic Let's Encrypt HTTPS)
 - Database: PostgreSQL 17 (`postgres:17-alpine`) on an isolated Docker network with automatic startup migrations
-- Media: private AWS S3 bucket `zino-media-ap-south-1-723718224352` (`ap-south-1`), scoped IAM user `zino-api-s3` with least-privilege bucket access; post and DM images stream through the authenticated, visibility-checked API
+- Media: private AWS S3 bucket `zino-media-ap-south-1-723718224352` (`ap-south-1`), scoped IAM user `zino-api-s3` with least-privilege bucket access; post, carousel, DM, and story media stream through the authenticated, visibility-checked API
 - Email: DNSExit SMTP relay (`relay.dnsexit.com:587`, STARTTLS) from `Zino <noreply@isolate.work.gd>`
 
 Verified against the deployed API and managed database:
@@ -126,19 +154,19 @@ Verified against the deployed API and managed database:
 - Password-reset delivery through the DNSExit relay, password change, old-password rejection, and old-session revocation
 - Logout and logout-all revocation
 - Automatic migrations at container startup and `GET /healthz`
-- Social core end-to-end: automatic profile creation and validation, idempotent follow/unfollow, upload validation, image upload to private U3, presigned reads, unsigned read rejection, keyset feed and profile pagination, ownership-protected post deletion with media cleanup, and refresh-token rotation on social routes
+- Social core end-to-end: automatic profile creation and validation, idempotent follow/unfollow, upload validation, image upload to private S3, authenticated visibility-checked media streaming, unsigned read rejection, keyset feed and profile pagination, ownership-protected post deletion with media cleanup, and refresh-token rotation on social routes
 
 Email was switched from Resend's testing sender because Resend rejects free public domains such as `work.gd`. The DNSExit relay free plan currently allows 25 emails per day with unlimited sender addresses and domains; upgrade the relay plan before scaling to 1,000–2,000 users. Initial mail from a new domain may be filtered to spam until the domain builds reputation; marking legitimate mail as not spam and upgrading to a higher-volume relay plan helps. Resend support remains available if a verified custom domain is added later and `RESEND_API_KEY`/`RESEND_FROM` are configured (Resend takes precedence over SMTP when an API key is set).
 
 ## Layout
 
 - `backend/` — Go API and PostgreSQL migrations
-  - `cmd/api/` — entry point: loads config, opens the database, applies embedded migrations, starts the HTTP server
+  - `cmd/api/` — entry point: loads config, opens the database, applies embedded migrations, starts the HTTP server plus the story and auth cleanup loops
   - `internal/config/` — environment parsing and defaults
   - `internal/httpapi/` — HTTP routes, middleware, handlers, and request/response mapping
-  - `internal/realtime/` — in-process SSE hub
-  - `internal/social/`, `internal/auth/`, `internal/media/`, `internal/push/`, `internal/db/` — domain services and integrations
-  - `migrations/` — SQL migrations embedded into the binary
+  - `internal/realtime/` — in-process SSE hub with PostgreSQL `LISTEN`/`NOTIFY` fan-out
+  - `internal/social/`, `internal/auth/`, `internal/media/`, `internal/push/`, `internal/db/` — domain services and integrations (posts, profiles, messaging, stories, shares, admin, auth, media, push)
+  - `migrations/` — SQL migrations embedded into the binary (`001`–`023`)
   - `scripts/` — disposable-database benchmark helpers
 - `mobile/` — Flutter Cupertino app
   - `lib/app/` — app shell and theme wiring
@@ -158,13 +186,17 @@ The API reads secrets from the environment; never commit them.
 | `RESEND_API_KEY` | Optional Resend sending API key. When set, Resend is used instead of SMTP. |
 | `RESEND_FROM` | Verified Resend sender, for example `Social App <noreply@your-domain>`. |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM` | TLS SMTP delivery when Resend is not configured (production uses DNSExit: `relay.dnsexit.com`, port `587`, sender `Social App <noreply@isolate.work.gd>`). |
-| `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_FORCE_PATH_STYLE`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | U3/S3-compatible media storage (injected by `altr u3 attach social-app-media social-app-api`; the bucket is private and post images are streamed by the API after access checks). Without these variables, image posting is disabled and social endpoints return `media_not_configured` for uploads. |
+| `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | Private S3/compatible media storage (`AWS_ENDPOINT_URL_S3` and `AWS_REGION` are fallbacks for endpoint and region). The bucket is private; post, carousel, DM, and story media are streamed by the API after access checks, while avatars use 24-hour presigned URLs. Without these variables, uploads are disabled and social endpoints return `media_not_configured`. |
+| `FCM_CREDENTIALS_FILE` | Optional path to a Firebase service-account JSON file enabling FCM HTTP v1 off-app push notifications. When unset, push is disabled and SSE in-app notifications still work. |
+| `ADMIN_TOKEN` | Optional shared secret enabling `/admin` and `/v1/admin/*`, sent as `X-Admin-Token` or a bearer token. When unset, admin routes return `503 admin_not_configured`. Use at least 32 random bytes; never commit it. |
 | `LISTEN_ADDR` | API listen address (default `:8080`). |
 | `MIGRATIONS_DIR` | Optional migration directory override; when unset the API applies the migrations embedded in the binary. |
 | `TRUST_PROXY` | Set to `1` only behind a reverse proxy that manages `X-Forwarded-For` (enabled in the production image). |
 | `PUBLIC_BASE_URL` | Optional HTTPS origin used when generating external share links; derived from the forwarded host/proto when omitted. |
 
 If `DATABASE_URL` or email delivery is not configured, authentication endpoints return `authentication_not_configured` instead of accepting credentials. If media storage is not configured, image uploads return `media_not_configured`.
+
+When the database is configured, the API prunes expired sessions (older than 7 days past expiry), access tokens and challenges (older than 1 day past expiry), and rate-limit buckets (untouched for 24 hours) once at startup and then hourly, so the auth tables stay bounded. A 15-minute background sweep soft-deletes expired stories and their media.
 
 ## Flutter client
 
@@ -201,7 +233,7 @@ DATABASE_URL='postgres:///social_app?sslmode=disable' go run ./cmd/api
 
 Build locally with `docker build -t social-app-api .`. The container runs as an unprivileged user and applies the migrations embedded in the binary at startup (`MIGRATIONS_DIR` can override with a directory on disk). Configure `DATABASE_URL` plus either the `SMTP_*` variables or `RESEND_API_KEY`/`RESEND_FROM` through the deployment platform's encrypted secret store. Never commit `deploy.env`, SMTP passwords, or API keys. Release images embed the commit and version through build arguments; verify them at `GET /version`.
 
-CI (`.github/workflows/build.yml`) tests Go against a disposable PostgreSQL service and runs Flutter analysis/tests plus gitleaks; on `main` it publishes `ghcr.io/ankitchoudhary-1/social-app-api:sha-<commit>`, provenance/SBOM attestations, and a cosign keyless signature. Verify and pin the image digest as described in [docs/release-verification.md](docs/release-verification.md); avoid deploying the mutable `latest` tag. The workflow token is read-only except for the publish/sign job, and all third-party actions are pinned to commit SHAs. After the repository becomes public, CodeQL runs on pushes and pull requests and dependency review runs on pull requests.
+CI (`.github/workflows/build.yml`) tests Go against a disposable PostgreSQL service and runs Flutter analysis/tests plus gitleaks; on `main` it publishes `ghcr.io/ankitchoudhary-1/social-app-api:sha-<commit>`, provenance/SBOM attestations, and a cosign keyless signature. On `main`, the `android-release` job also builds, signature-verifies, checksums, and uploads a signed release APK when the `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`, and `GOOGLE_SERVICES_JSON` repository secrets are configured; otherwise it exits after a notice without failing. The debug APK build in CI uses a placeholder `google-services.json` when the real `GOOGLE_SERVICES_JSON` secret is absent, because the google-services Gradle plugin requires the file even to compile. Verify and pin the image digest as described in [docs/release-verification.md](docs/release-verification.md); avoid deploying the mutable `latest` tag. The workflow token is read-only except for the publish/sign job, and all third-party actions are pinned to commit SHAs. After the repository becomes public, CodeQL runs on pushes and pull requests and dependency review runs on pull requests.
 
 PostgreSQL integration tests execute `TRUNCATE ... CASCADE` and therefore must only run against an isolated disposable database:
 

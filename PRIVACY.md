@@ -1,6 +1,6 @@
 # Privacy notice
 
-Last updated: 2026-12-23
+Last updated: 2026-12-28
 
 This notice describes the data practices of the hosted Social App instance and
 the open-source code in this repository. Self-hosted deployments are separate
@@ -50,9 +50,11 @@ photo selection happens only when you choose an image.
   caption, image, and author name. Links expire after 7 days, can be revoked by
   the post owner, and stop working when the account becomes private, inactive,
   or the post is deleted.
-- **Service operators:** people with access to the Altare console, database,
-  media bucket, logs, or backups can read stored content and metadata. Administrative
-  access is limited to the maintainer and is not exposed through an app admin panel.
+- **Service operators:** people with access to the AWS EC2 host,
+  database, media bucket, logs, or backups can read stored content and metadata. Administrative
+  access is limited to the maintainer through SSH/host access and the
+  token-protected `/admin` operator dashboard; there is no public admin signup or
+  user-facing back office.
 - **Infrastructure providers:** see "Subprocessors" below.
 
 We do not sell personal data. We disclose data only to run the service, comply
@@ -64,9 +66,10 @@ publish aggregate transparency information when permitted.
 
 Current hosted configuration (verify before relying on it for compliance):
 
-- **Altare** — Docker app hosting (Prague), managed PostgreSQL (Asia), and private
-  U3 media storage (Europe). Credentials are injected through encrypted platform
-  variables.
+- **Amazon Web Services (AWS)** — EC2 `t4g.small` hosting, PostgreSQL 17 Docker
+  database, and private S3 media storage in Mumbai (`ap-south-1`); Elastic IP
+  `16.4.64.9`. Credentials are held in the host's encrypted environment
+  configuration.
 - **GitHub** — source code, Actions CI, and the GHCR container registry. Do not
   put personal data or secrets in issues, commits, or CI logs.
 - **DNSExit** — outbound transactional email delivery. Email addresses and the
@@ -75,8 +78,9 @@ Current hosted configuration (verify before relying on it for compliance):
 - **Resend** — optional email provider if configured by the operator; not used
   when SMTP delivery is configured.
 
-A planned move to a second hosting account for PostgreSQL is pending. Regions and
-providers may change; the repository history and deployment notes record changes.
+The earlier Altare-hosted deployment has been retired; notes referring to it in
+`docs/two-compute-migration.md` are historical. Regions and providers may change;
+the repository history and deployment notes record changes.
 
 ## Retention and deletion
 
@@ -89,8 +93,12 @@ providers may change; the repository history and deployment notes record changes
 - Signing out revokes the current session; revoking a session or signing out of
   all devices invalidates its access and refresh tokens.
 - Email verification/reset challenges are single-use and expire after 24 hours /
-  30 minutes. Session rows remain until expired or revoked and may persist in
-  backups.
+  30 minutes. Expired sessions, access tokens, challenges, and stale rate-limit
+  buckets are pruned automatically (sessions 7 days past expiry, access
+  tokens/challenges 1 day past expiry, rate-limit buckets after 24 hours of
+  inactivity); limited rows may still persist in backups until those rotate.
+- Expired stories (24 hours) are soft-deleted by a 15-minute background sweep
+  that also removes their stored media.
 - **Self-service account deletion (`DELETE /v1/me`):** requires your current
   password (`{"password": "..."}`). In a single database transaction, it deletes
   your account (`users`, `profiles`), sessions, access tokens, email/reset

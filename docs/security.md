@@ -1,6 +1,6 @@
 # Security architecture and threat model
 
-Last reviewed: 2026-12-23
+Last reviewed: 2026-12-28
 
 This document explains how the open-source Social App is put together, what it
 does and does not protect against, and what remains to be hardened. It is meant
@@ -15,13 +15,13 @@ to be read alongside [`../SECURITY.md`](../SECURITY.md),
 | Flutter app (`mobile/`) | User's device | Stores session tokens in platform secure storage; does not store passwords. Release builds reject non-HTTPS API URLs. Not trusted by the API. |
 | Go API (`backend/`) | Server | Authenticates every `/v1` request, applies visibility rules, validates input, streams private media, serves public share previews. |
 | PostgreSQL | Server data store | Source of truth for users, content, messages, sessions, reports, rate limits, and share-link hashes. |
-| Altare U3 bucket | Server media store | Private bucket. Post images stream through the API after authorization; avatars use 24-hour presigned URLs. |
-| SMTP/Resend | Outbound email | Receives recipient address and verification/reset code. SMTP uses STARTTLS. |
-| GitHub Actions + GHCR | Build and release | Builds/test API image with pinned actions, then signs the digest with cosign keyless/OIDC. |
-| Altare console | Operator plane | Maintains encrypted environment variables, database, media, and deployment configuration. Administrators can access data. |
+| AWS S3 (`zino-media-ap-south-1-723718224352`) | Server media store | Private bucket. Post, carousel, DM, and story media stream through the API after authorization; avatars use 24-hour presigned URLs. |
+| DNSExit SMTP (Resend optional) | Outbound email | Receives recipient address and verification/reset code. SMTP uses STARTTLS. |
+| GitHub Actions + GHCR | Build and release | Builds/tests the API image and optional signed APK with pinned actions and digests, then signs the image digest with cosign keyless/OIDC. |
+| AWS EC2 + Caddy operator plane | Operator access | Maintains encrypted environment variables, Docker containers, database, media, and deployment configuration. Administrators can access data. The token-protected `/admin` dashboard exposes aggregate metrics, user lookup, manual verification, and recent activity only. |
 
-Data flow for a normal request: app → HTTPS reverse proxy/Altare → Go API →
-PostgreSQL and, when needed, U3 or email. Share preview pages at `/p/{token}`
+Data flow for a normal request: app → HTTPS reverse proxy (Caddy) → Go API →
+PostgreSQL and, when needed, S3 or email. Share preview pages at `/p/{token}`
 are intentionally unauthenticated: possession of the opaque token grants access
 to that one public post until expiry, revocation, deletion, or the account
 becoming private/inactive.
@@ -153,8 +153,13 @@ Operational notes:
 - `TRUST_PROXY=1` is enabled in the container. The server reads the right-most
   valid IP in `X-Forwarded-For`. It must only run behind a proxy that overwrites
   or appends that header; exposing it directly allows IP spoofing for limits.
-- `auth_rate_limits` rows are not currently pruned. Monitor table growth; a
-  scheduled prune is a small follow-up.
+- **Auth table pruning:** `auth.Service.PruneExpired` runs once at startup and
+  then hourly (`backend/cmd/api/main.go`). It deletes rate-limit buckets
+  untouched for 24 hours, sessions more than 7 days past expiry (first clearing
+  `replaced_by` links), and access tokens/challenges more than 1 day past expiry.
+  Migration `023_auth_cleanup_indexes.sql` adds supporting indexes, and
+  `TestPruneExpiredPostgres` verifies stale rows are removed while fresh rows
+  remain.
 - Rate-limit database errors fail closed with `429 try_again_later`.
 
 ## 5. Media and content handling
@@ -165,7 +170,7 @@ Operational notes:
   reject corrupt payloads and strip EXIF/GPS/text metadata before storage.
 - Object keys are random (`posts/<32 hex>.<ext>`, `avatars/<32 hex>.<ext>`).
 - Post images are fetched through authenticated `/v1/posts/{id}/image` endpoints
-  that enforce visibility and return `Cache-Control: private, no-store`. The U3
+  that enforce visibility and return `Cache-Control: private, no-store`. The S3
   bucket stays private; storage credentials stay in the API process.
 - Avatars use presigned URLs valid for up to 24 hours; the bucket is still private.
 - Shared-public-post image responses are available only through a valid share
@@ -209,10 +214,11 @@ Operational notes:
   fixed event message, not database/SDK error strings that may embed query values
   or request details. Test coverage asserts that request-log output does not
   contain share tokens, query values, or bearer tokens.
-- All production secrets are injected through Altare's encrypted variables. They
-  are not committed or placed in CI logs. Use GitHub's encrypted secrets for any
-  future CI signing material. Never print `altr docker info --json` or app env
-  values in terminals, issues, or chat.
+- All production secrets are injected through the AWS deployment's encrypted
+  environment configuration (host environment file readable only by the
+  deployment user, never committed to the repository or placed in CI logs). Use
+  GitHub's encrypted secrets for signing material. Never print host environment
+  files, `docker inspect` output, or app env values in terminals, issues, or chat.
 - gitleaks runs in CI on the full git history; Dependabot and GitHub vulnerability
   alerts/automated security fixes are enabled. If a secret ever leaks, rotate it;
   history rewriting alone is not sufficient.
@@ -225,14 +231,24 @@ Operational notes:
 - CI (`.github/workflows/build.yml`) runs on pushes and pull requests:
   - Go: `go mod verify`, `go vet ./...`, `go test ./...` against a disposable
     PostgreSQL 17 service, and `govulncheck`.
-  - Flutter: `flutter pub get`, `flutter analyze`, `flutter test`.
+  - Flutter: `flutter pub get`, `flutter analyze`, `flutter test`, and a debug
+    APK build (using a placeholder `google-services.json` when the real
+    `GOOGLE_SERVICES_JSON` secret is absent, since the Gradle plugin requires the
+    file even to compile).
   - gitleaks full-history scan.
   - CodeQL and dependency review (enabled when the repository is public).
   - All third-party actions are pinned to commit SHAs; workflow permissions
     default to `contents: read`.
+  - The Postgres service and Docker base images are pinned by multi-arch digest.
 - On `main`, the image job builds with Buildx, publishes provenance `mode=max`
   and an SBOM, signs the resulting digest with cosign keyless (GitHub OIDC), and
   verifies the signature before publishing the digest in the job summary.
+- On `main`, the `android-release` job builds a signed release APK when the
+  `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`,
+  `ANDROID_KEY_PASSWORD`, and `GOOGLE_SERVICES_JSON` repository secrets are
+  configured, verifies it with `apksigner`, records its SHA-256 in the job
+  summary, and uploads the APK plus checksum artifact for 30 days. Without those
+  secrets it logs a notice and skips the build rather than failing.
 - Images are pushed with an immutable `sha-<full commit>` tag and `latest` for
   convenience. **Deployments should pin the `@sha256:...` digest.**
 - The Android release build requires `mobile/android/key.properties` or
@@ -244,47 +260,57 @@ Operational notes:
   verification commands are in [`release-verification.md`](release-verification.md).
 - `/version` returns `{name, version, commit}` from values embedded with
   `-ldflags` at image build time.
-- Limitations: the CI does not yet build or sign the Android APK automatically;
-  the current APK is built locally with the production key. Builds are not
-  bit-for-bit reproducible yet. Base image tags are not digest-pinned.
+- Limitations: signed APK automation only runs after the five GitHub secrets
+  above are configured, and the release APK is unsigned on pull requests by
+  design. Builds are not bit-for-bit reproducible yet.
 
 ## 9. Hosting and operator access
 
-- The API runs on Altare as a Docker app behind the managed domain; migrations
-  apply at startup. The database and media bucket are managed Altare services;
-  credentials are injected via encrypted variables. The app has no admin panel.
+- The API runs on an AWS EC2 `t4g.small` instance (ARM64, Ubuntu 26.04 LTS,
+  `ap-south-1`) behind Caddy 2 with automatic Let's Encrypt HTTPS. PostgreSQL 17
+  and the API run as Docker services, and migrations apply at startup. Media
+  lives in the private S3 bucket `zino-media-ap-south-1-723718224352` accessed
+  by the least-privilege IAM user `zino-api-s3`; email goes through DNSExit SMTP.
+- Credentials are injected through the host's encrypted environment
+  configuration and read only by the deployment process.
+- Operator access is SSH to the instance plus the token-protected `/admin`
+  dashboard and `/v1/admin/*` JSON API. `ADMIN_TOKEN` is compared in constant
+  time; when it is unset those routes return `503 admin_not_configured`. The
+  dashboard has no user accounts, cookies, or public signup and is not a
+  multi-tenant back office.
 - Operators can read all application data through database, storage, or log
-  access. Database connections in production require TLS (`sslmode=require` for
-  the current managed database; `verify-full` is the target for a self-managed
-  database).
+  access. Database connections in production should require TLS (`sslmode=require`
+  minimum; `verify-full` for cross-host or self-managed databases). When
+  PostgreSQL runs on an isolated Docker network on the same EC2 host, its port
+  must never be published outside that network.
 - The runtime database role currently has DDL rights because migrations run at
   startup. A future split should run migrations with a separate role and give the
   API only DML privileges.
-- A two-compute database migration is planned but blocked; the existing managed
-  database remains authoritative until backup/restore verification and an agreed
-  cutover window. See [`two-compute-migration.md`](two-compute-migration.md).
+- The earlier two-compute migration plan in
+  [`two-compute-migration.md`](two-compute-migration.md) was superseded by the
+  single-instance AWS EC2 deployment described above and is retained for history.
 - Limitations: no formal break-glass procedure, audit log of operator actions, or
-  alerting yet. Do not describe the migration as deployed until its gates pass.
+  alerting yet.
 
 ## 10. Open gaps and recommended next steps
 
-Ordered by risk reduction per effort:
+Already closed since the 2026-12-23 review: self-service account deletion and JSON
+export, hourly auth-table pruning with supporting indexes, base/service image
+digest pinning, signed Android APK automation, and CI-safe placeholder Firebase
+config. Remaining gaps, ordered by risk reduction per effort:
 
-1. **Account lifecycle:** self-service account deletion and data export, with
-   documented retention for logs, backups, and media.
-2. **Account security:** TOTP/passkeys with recovery codes, new-login notices,
-   step-up verification for email/password changes.
-3. **Operations:** automated encrypted off-host backups with restore drills,
-   rate-limit table pruning, anomaly alerts, and documented log/backup retention.
-4. **Release automation:** build and sign Android releases in CI, publish APK
-   SHA-256 checksums and certificate fingerprint in release notes, and pin base
-   images by digest.
-5. **Independent assurance:** external penetration test and a vulnerability
+1. **Account security:** TOTP/passkeys with recovery codes, new-login notices,
+   and step-up verification for email/password changes.
+2. **Operations:** automated encrypted off-host backups with restore drills,
+   anomaly alerts, documented log/backup retention, and moving hot rate-limit
+   buckets to an in-process token bucket or Redis when burst traffic approaches
+   the PostgreSQL row-contention ceiling.
+3. **Independent assurance:** external penetration test and a vulnerability
    disclosure/bug bounty process; publish summaries.
-6. **E2EE for 1:1 DMs:** use an audited protocol (for example Signal Protocol via
+4. **E2EE for 1:1 DMs:** use an audited protocol (for example Signal Protocol via
    libsignal, never custom crypto), per-device keys in platform secure storage,
    key-change/safety-number UX, encrypted recovery backup, and explicit legacy
    plaintext labeling. This is a separate project with real multi-device UX and
    independent crypto review requirements; do not advertise E2EE before it ships.
-7. **Later privacy work:** sealed-sender metadata reduction, key transparency,
+5. **Later privacy work:** sealed-sender metadata reduction, key transparency,
    and encrypted-at-rest strategy that does not rely only on the hosting provider.

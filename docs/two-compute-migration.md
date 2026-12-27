@@ -1,5 +1,10 @@
 # Two-compute deployment and database migration
 
+> **Status: superseded (historical).** The service now runs on a single AWS EC2
+> instance with Caddy, PostgreSQL 17, and private S3 as described in the README
+> and `docs/security.md`. This plan is kept only as a record of the earlier
+> Altare two-compute attempt and is not current deployment documentation.
+
 ## Intended layout
 
 - API: existing `social-app-api` Docker app on account `oneuileaker`, Prague,

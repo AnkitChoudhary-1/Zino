@@ -120,6 +120,27 @@ func main() {
 		}()
 	}
 
+	if authSvc != nil {
+		// Keep auth_rate_limits, sessions, access tokens, and challenges bounded.
+		// Run once at startup so tables that grew before pruning shipped shrink
+		// immediately, then hourly.
+		go func() {
+			prune := func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+				defer cancel()
+				if err := authSvc.PruneExpired(ctx); err != nil {
+					logger.Error("auth cleanup failed")
+				}
+			}
+			prune()
+			ticker := time.NewTicker(time.Hour)
+			defer ticker.Stop()
+			for range ticker.C {
+				prune()
+			}
+		}()
+	}
+
 	handler := httpapi.New(httpapi.Deps{
 		Logger:        logger,
 		DB:            pinger,

@@ -48,12 +48,11 @@ docker buildx imagetools inspect \
 
 ### Deploy and check the running version
 
-Pin the digest in Altare (console or CLI), for example using an image reference
-containing the digest, and redeploy. Confirm the live commit before and after
-cutover:
+Deploy the pinned digest on the AWS EC2 host (for example via the deployment's
+image reference) and redeploy. Confirm the live commit before and after cutover:
 
 ```sh
-curl -fsS https://social-app-api.go.altare.global/version
+curl -fsS https://16.4.64.9.sslip.io/version
 ```
 
 The response includes `{"name":"social-app-api","version":"sha-<commit>","commit":"<commit>"}`.
@@ -107,6 +106,21 @@ sha256sum app-release.apk
    Without a configured release key, Gradle fails the release task instead of
    falling back to debug signing.
 4. Verify the result with `apksigner` as above and publish the APK SHA-256 in
-   release notes. The current CI analyzes and tests the Flutter app but does not
-   yet build or publish the APK automatically; a local signed build is expected
-   until release automation is added.
+   release notes.
+
+### Automated signed APK in CI
+
+Pushes to `main` run the `android-release` job in
+`.github/workflows/build.yml`. When these repository secrets are configured it
+builds, signature-verifies, checksums, and uploads the signed APK as the
+`android-release-apk` artifact (30-day retention) and prints the SHA-256 in the
+job summary:
+
+- `ANDROID_KEYSTORE_BASE64` — base64 of the `.p12` release keystore
+- `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`
+- `GOOGLE_SERVICES_JSON` — Firebase Android config for
+  `com.ankitchoudhary.socialapp`
+
+Without those secrets the job logs a notice and skips the build; local signed
+builds remain the fallback. The CI debug APK build and unsigned release builds
+never receive the production key.

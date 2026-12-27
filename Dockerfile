@@ -1,4 +1,6 @@
-FROM golang:1.27-alpine AS build
+# Base images are pinned by multi-arch digest so a republished tag cannot change
+# the builder or runtime image underneath a release.
+FROM golang:1.27-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS build
 ARG VERSION=dev
 ARG COMMIT=unknown
 WORKDIR /src
@@ -7,7 +9,7 @@ RUN go mod download
 COPY backend ./
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT}" -o /out/social-api ./cmd/api
 
-FROM alpine:3.22
+FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
 LABEL org.opencontainers.image.source="https://github.com/AnkitChoudhary-1/social-app"
 LABEL org.opencontainers.image.title="social-app-api"
 RUN apk add --no-cache ca-certificates && addgroup -S app && adduser -S -G app app

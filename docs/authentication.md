@@ -6,7 +6,7 @@
 - Every auth and session endpoint has per-IP buckets and, where an account or token is supplied, per-account/token buckets (`signup`, `login`, `refresh`, `logout`, password-reset request/complete, email verification, session list/revoke, logout-all). Identifier keys are SHA-256 hashes, so raw emails, IPs, and tokens are never stored in buckets. Auth failures use generic `429 try_again_later`.
 - Login and email-send endpoints require bounded JSON bodies (`application/json`, 16 KiB, no trailing JSON values), deadlines, and constant-shape failure responses.
 - Flutter stores session secrets only through platform secure storage. It never stores passwords.
-- PostgreSQL connections require TLS in production (`sslmode=require` via Altare's managed connection). Production requires backups, restore tests, secret injection, and structured logs with credential redaction.
+- PostgreSQL connections should require TLS in production (`sslmode=require` minimum; `verify-full` for cross-host or self-managed databases, or when the database runs on an isolated Docker network on the same host the port must never be published outside that network). Production requires backups, restore tests, secret injection, and structured logs with credential redaction.
 - Request logs contain only `request_id`, method, matched route pattern (`unmatched` for unknown paths), status, and duration. Raw share-link paths such as `/p/{token}`, query strings, headers, bodies, emails, IPs, and user IDs are not logged; startup database/migration/media failures log generic messages without raw connection or SDK errors. See [`security.md`](security.md) for the threat model and remaining operational gaps.
 
 The backend refuses authentication when PostgreSQL or SMTP is not configured. It does not accept credentials in that state.
@@ -16,7 +16,8 @@ The backend refuses authentication when PostgreSQL or SMTP is not configured. It
 - Argon2id encoding and constant-time verification: implemented in `backend/internal/auth/password.go`.
 - Opaque refresh-token generation and SHA-256 storage hashing: implemented in `token.go`.
 - Email and password validation: implemented in `validation.go`.
-- PostgreSQL session rotation query contract: drafted in `queries.sql`.
+- PostgreSQL session storage with refresh rotation, replay detection, and full session revocation: implemented in `service.go`.
+- Periodic auth-table pruning: `auth.Service.PruneExpired` runs once at startup and then hourly in `cmd/api/main.go`; it removes stale rate-limit buckets (24 h), sessions (7 days past expiry, after clearing `replaced_by` links), and access tokens/challenges (1 day past expiry), supported by migration `023` indexes and covered by `TestPruneExpiredPostgres`.
 - Flutter refresh-token storage: uses platform secure storage in `mobile/lib/data/local/session_store.dart`.
 - Login, refresh, logout, and authenticated session API client: connected through a short-lived access token and secure refresh-token storage.
 - Database-backed rate-limit buckets for every auth/session endpoint, with separate IP and hashed account/token buckets (`backend/internal/httpapi/auth_handlers.go`, `backend/internal/auth/service.go`); covered by disposable-PostgreSQL handler tests in `backend/internal/httpapi/auth_limits_test.go`.
@@ -34,13 +35,13 @@ The PostgreSQL integration tests are opt-in through `TEST_DATABASE_URL` and pass
 - Profiles are created automatically by a database trigger and backfilled for existing users; usernames are case-insensitive unique `CITEXT` constrained to `^[a-z0-9_]{3,30}$`. Display names and bios are length-limited server-side and in the client.
 - Follow/unfollow is idempotent, self-follow is rejected, and follow state is derived from the authenticated viewer. Write endpoints carry per-user database-backed rate limits.
 - Image uploads accept only `multipart/form-data` with a single JPEG or PNG up to 5 MB. The server validates magic bytes, decodes image config dimensions, generates random object keys, and rejects oversized bodies before reading them fully.
-- Images live in a private Altare U3 bucket. The API never grants public bucket access; it returns freshly generated presigned S3 URLs (24-hour lifetime, path-style SigV4) so media is only readable through short-lived links. Uploads and deletes are signed directly by the API with SigV4 using encrypted credentials injected into the app only. The API deliberately avoids the AWS SDK for U3 because Altare U3 rejects the SDK's `Accept-Encoding` header and presigned checksum mode.
+- Images live in a private S3 bucket (`zino-media-ap-south-1-723718224352`, scoped IAM user `zino-api-s3`). The API never grants public bucket access. Post, carousel, DM, and story media are streamed only through authenticated, visibility-checked API routes (`Cache-Control: private, no-store`); avatars use freshly generated presigned S3 URLs (24-hour lifetime, path-style SigV4). Uploads and deletes are signed directly by the API with SigV4 using credentials injected into the API process only. The API signs S3 requests itself instead of pulling in the AWS SDK.
 - Feed and per-user post lists use keyset cursor pagination on `(created_at, id)` with a bounded page size to avoid offset scans and deep-page cost at 1,000–2,000 users.
 - Deleting a post removes its database row and best-effort deletes the stored image; failed storage cleanup is logged without exposing object contents or credentials.
 
 ## Deployment verification
 
-Deployed at `https://social-app-api.go.altare.global` as an Altare Docker App with managed PostgreSQL and DNSExit SMTP relay delivery from `Social App <noreply@isolate.work.gd>`.
+Deployed at `https://16.4.64.9.sslip.io` on AWS EC2 (`t4g.small`, ARM64, Ubuntu 26.04 LTS, `ap-south-1`) behind Caddy 2 with automatic Let's Encrypt HTTPS, with PostgreSQL 17 on an isolated Docker network, private S3 media storage, and DNSExit SMTP relay delivery from `Zino <noreply@isolate.work.gd>`.
 
 Verified against the deployed stack:
 
@@ -52,6 +53,6 @@ Verified against the deployed stack:
 - Logout and logout-all revoke sessions and access tokens.
 - Rate-limit buckets record hashed client IPs resolved from the proxy chain.
 - The container applies migrations at startup and `/healthz` returns `200` with security headers.
-- Social core: profiles auto-create and validate edits, follow/unfollow is idempotent and rejects self-follow, invalid image/caption/size uploads are rejected, images upload to private U3 and are readable only through presigned URLs, feed/per-user keyset pagination works, malformed cursors and limits are rejected, owned posts delete with their U3 objects while non-owners receive `404`, and refresh rotation continues to work on social routes.
+- Social core: profiles auto-create and validate edits, follow/unfollow is idempotent and rejects self-follow, invalid image/caption/size uploads are rejected, images upload to private S3 and are readable only through authenticated visibility-checked API routes (avatars via presigned URLs), feed/per-user keyset pagination works, malformed cursors and limits are rejected, owned posts delete with their S3 objects while non-owners receive `404`, and refresh rotation continues to work on social routes.
 
 The production sending domain `isolate.work.gd` has SPF, DKIM, and DMARC records verified in DNSExit. The DNSExit free relay plan is limited to 25 emails per day; raise the relay limit before onboarding 1,000–2,000 users, and monitor deliverability while the domain builds reputation. Resend remains supported for a later custom-domain setup.

@@ -42,7 +42,8 @@ and [`PRIVACY.md`](PRIVACY.md).
 
 - Direct messages are **not end-to-end encrypted**. The server can read message
   content, captions, images, and reports.
-- There is no self-service account deletion or data export yet, and no 2FA/passkeys.
+- There is no 2FA/passkeys or step-up verification yet. Self-service account
+  deletion and data export are available (see [`PRIVACY.md`](PRIVACY.md)).
 - The hosted service relies on third-party providers for hosting, media storage,
   email delivery, source hosting, and container registry.
 - Rate limits are abuse controls, not a guarantee against distributed attacks.
@@ -66,8 +67,11 @@ Release instructions are in [`docs/release-verification.md`](docs/release-verifi
 - Image validation and re-encoding that strips EXIF/GPS metadata; private media
   storage is streamed only after authorization checks
 - CI runs Go tests (including disposable PostgreSQL integration tests and auth
-  rate-limit tests), Flutter analysis/tests, `go vet`, `govulncheck`, gitleaks,
-  and CodeQL when the repository is public; dependencies are updated by Dependabot
+  rate-limit/cleanup tests), Flutter analysis/tests/debug APK build, `go vet`,
+  `govulncheck`, gitleaks, and CodeQL when the repository is public; on `main` it
+  builds and signature-verifies a signed release APK when the Android signing
+  secrets are configured; base images and the Postgres service are pinned by
+  digest; dependencies are updated by Dependabot
 - Workflow actions are pinned to commit SHAs; workflow tokens are read-only by
   default and elevated only in the jobs that publish or sign images
 - Production APK builds require a private release keystore and fail without it;
