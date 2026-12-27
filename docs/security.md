@@ -256,8 +256,10 @@ Operational notes:
   `ANDROID_KEY_PASSWORD`. It no longer falls back to debug signing; missing
   configuration fails the release task. The local keystore lives outside the
   repository (currently `~/.config/social-app/android/social-app-release.p12`,
-  mode 600) and must be backed up securely. Certificate fingerprint and
-  verification commands are in [`release-verification.md`](release-verification.md).
+  mode 600) and must be backed up securely. The key was rotated for `v1.0.1`;
+  APKs up to `v1.0.0` used a retired certificate, so `v1.0.1` requires a fresh
+  install. Certificate fingerprints and verification commands are in
+  [`release-verification.md`](release-verification.md).
 - `/version` returns `{name, version, commit}` from values embedded with
   `-ldflags` at image build time.
 - Limitations: signed APK automation only runs after the five GitHub secrets

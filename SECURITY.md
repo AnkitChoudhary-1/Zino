@@ -52,7 +52,7 @@ and [`PRIVACY.md`](PRIVACY.md).
 
 Release instructions are in [`docs/release-verification.md`](docs/release-verification.md).
 
-- **Android signing certificate SHA-256:** `C4:2F:27:7D:CA:B7:00:19:58:7F:51:78:28:DA:C4:E8:1B:30:31:9D:6B:6F:10:BF:F4:22:D5:E5:5F:2D:92:88`
+- **Android signing certificate SHA-256:** `01:E1:B4:F1:28:35:54:EB:05:CB:AF:2C:98:BA:9C:56:1B:E4:94:D5:3D:2F:84:25:53:69:46:42:21:02:2C:E6` (rotated for `v1.0.1`; see [`docs/release-verification.md`](docs/release-verification.md))
 - **API image:** published by GitHub Actions to GHCR, signed with Sigstore cosign
   (keyless/OIDC), and accompanied by provenance and SBOM attestations. Deploy by
   digest, never by the mutable `latest` tag.

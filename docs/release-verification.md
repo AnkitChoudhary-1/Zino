@@ -65,9 +65,17 @@ Release APKs are signed with the project's private release key. The signing
 certificate (public) is:
 
 - **Subject:** `CN=Social App, OU=Android, O=Social App, C=IN`
-- **SHA-256:** `C4:2F:27:7D:CA:B7:00:19:58:7F:51:78:28:DA:C4:E8:1B:30:31:9D:6B:6F:10:BF:F4:22:D5:E5:5F:2D:92:88`
+- **SHA-256:** `01:E1:B4:F1:28:35:54:EB:05:CB:AF:2C:98:BA:9C:56:1B:E4:94:D5:3D:2F:84:25:53:69:46:42:21:02:2C:E6`
+- **SHA-1:** `47:C2:A6:7D:35:87:56:4E:1C:CD:0F:75:1E:D4:A1:2B:EC:45:4B:A4`
 
-Only trust an APK if its signer certificate digest matches this value and it was
+Releases up to and including `v1.0.0` were signed with a retired certificate
+(SHA-256 `C4:2F:27:7D:CA:B7:00:19:58:7F:51:78:28:DA:C4:E8:1B:30:31:9D:6B:6F:10:BF:F4:22:D5:E5:5F:2D:92:88`).
+The signing key was rotated for `v1.0.1`; Android treats the two keys as
+different signers, so uninstall `v1.0.0` or earlier before installing `v1.0.1`
+or later. If Firebase API-key restrictions are enabled, register the new SHA-1
+above on the Android app in the Firebase console.
+
+Only trust an APK if its signer certificate digest matches the value above and it was
 downloaded from an official release channel (or built locally from this
 repository with the matching key). Never install an APK sent by a random account.
 
@@ -82,7 +90,7 @@ sha256sum app-release.apk
 ```
 
 `apksigner` should report `Verifies` and print the certificate SHA-256 digest
-`c42f277dcab70019587f517828dac4e81b30319d6b6f10bff422d5e55f2d9288`.
+`01e1b4f1283554eb05cbaf2c98ba9c561be494d53d2f84255369464221022ce6`.
 
 ### Building a signed release locally
 
