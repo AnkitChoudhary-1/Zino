@@ -23,21 +23,21 @@ var allowedStoryEmojis = map[string]bool{
 }
 
 type StoryItem struct {
-	ID             string    `json:"id"`
-	UserID         string    `json:"user_id"`
-	MediaType      string    `json:"media_type"`
-	ContentType    string    `json:"content_type"`
-	MediaURL       string    `json:"media_url"`
-	Width          int       `json:"width"`
-	Height         int       `json:"height"`
-	Caption        string    `json:"caption"`
-	CreatedAt      time.Time `json:"created_at"`
-	ExpiresAt      time.Time `json:"expires_at"`
-	Viewed         bool      `json:"viewed"`
-	ViewerCount    int       `json:"viewer_count"`
-	ReactionCount  int       `json:"reaction_count"`
-	MyReaction     string    `json:"my_reaction,omitempty"`
-	IsOwner        bool      `json:"is_owner"`
+	ID            string    `json:"id"`
+	UserID        string    `json:"user_id"`
+	MediaType     string    `json:"media_type"`
+	ContentType   string    `json:"content_type"`
+	MediaURL      string    `json:"media_url"`
+	Width         int       `json:"width"`
+	Height        int       `json:"height"`
+	Caption       string    `json:"caption"`
+	CreatedAt     time.Time `json:"created_at"`
+	ExpiresAt     time.Time `json:"expires_at"`
+	Viewed        bool      `json:"viewed"`
+	ViewerCount   int       `json:"viewer_count"`
+	ReactionCount int       `json:"reaction_count"`
+	MyReaction    string    `json:"my_reaction,omitempty"`
+	IsOwner       bool      `json:"is_owner"`
 }
 
 type StoryGroup struct {

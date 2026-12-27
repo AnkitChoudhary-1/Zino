@@ -1,10 +1,10 @@
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
-import '../../core/auth_api.dart';
-import '../social/home_shell.dart';
-import '../social/zino_colors.dart';
-import 'zino_logo.dart';
+import '../../data/auth_api.dart';
+import '../shell/home_shell.dart';
+import '../shared/theme/zino_colors.dart';
+import '../shared/widgets/zino_logo.dart';
 
 enum _Mode {
   login('Welcome back', 'Sign in to keep up with your circle.', 'Sign in'),

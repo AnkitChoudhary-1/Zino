@@ -19,8 +19,9 @@ it is not legal advice.
   stored only as hashes. The app keeps session tokens in the device's secure
   storage.
 - You can edit your profile, delete own posts/comments, revoke share links, remove
-  avatars, block accounts, and sign out or revoke sessions in the app. Full
-  account deletion and data export are not self-service yet; see "Your choices".
+  avatars, block accounts, sign out or revoke sessions in the app, export your
+  data via `GET /v1/me/export`, and permanently delete your account via
+  `DELETE /v1/me`. See "Retention and deletion" and "Your choices".
 
 ## Data we collect and why
 
@@ -90,9 +91,25 @@ providers may change; the repository history and deployment notes record changes
 - Email verification/reset challenges are single-use and expire after 24 hours /
   30 minutes. Session rows remain until expired or revoked and may persist in
   backups.
+- **Self-service account deletion (`DELETE /v1/me`):** requires your current
+  password (`{"password": "..."}`). In a single database transaction, it deletes
+  your account (`users`, `profiles`), sessions, access tokens, email/reset
+  challenges, device tokens, posts, carousel media records, comments, likes,
+  bookmarks, follows, follow requests, blocks, notifications, stories, story
+  views/reactions, direct-message conversations/messages/reactions, share
+  records, share links, and reports filed by or targeting you or your content.
+  After commit, it performs best-effort deletion of all associated stored media
+  objects (avatar, post images/videos, carousel items, DM media, and story
+  media).
+- **Self-service data export (`GET /v1/me/export`):** returns a JSON snapshot
+  of your profile, posts (caption, timestamps, media count), comments, direct
+  messages (peer username, body, timestamps), story metadata, bookmarks, and
+  follower/following usernames. It omits password hashes, tokens, raw media keys,
+  and binary media bytes.
 - Server logs, database backups, and media backups have no automated retention
-  schedule yet. Operators must not keep them longer than needed for operations
-  and incident response. This is an open hardening item.
+  schedule yet and may temporarily retain deleted records until rotated or
+  purged. Operators must not keep them longer than needed for operations and
+  incident response. This is an open hardening item.
 
 ## Security
 
@@ -109,14 +126,13 @@ vulnerability privately using [`SECURITY.md`](SECURITY.md).
 
 ## Your choices and rights
 
-You can correct profile data and delete content in the app. Depending on where
-you live, you may have rights to access, correct, delete, restrict, or port your
-data, or object to processing. To make a request, use the private channel in
-[`SECURITY.md`](SECURITY.md) with the subject "Privacy request"; do not include
-unnecessary sensitive data. We may need to verify ownership of the account before
-acting. Until self-service account deletion and export ship, requests are handled
-manually and may take time. You can also stop using the service and ask for
-account deletion.
+You can correct profile data, delete content, export your data (`GET /v1/me/export`),
+and permanently delete your account (`DELETE /v1/me` with your current password).
+Depending on where you live, you may also have rights to restrict or object to
+processing. For requests that cannot be completed through the API, use the
+private channel in [`SECURITY.md`](SECURITY.md) with the subject "Privacy
+request"; do not include unnecessary sensitive data. We may need to verify
+ownership of the account before acting.
 
 The service is not directed to children under 13 (or a higher minimum age where
 required). If you believe a child created an account, contact us privately so it

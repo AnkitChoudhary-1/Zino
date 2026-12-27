@@ -115,7 +115,7 @@ Not defended against:
 Authentication limits are fixed-window counters stored in PostgreSQL
 (`auth_rate_limits`), keyed by SHA-256 of a normalized identifier and label, so
 raw emails, IPs, and tokens are not stored in buckets. Limits in the current
-code (`backend/cmd/api/main.go`):
+code (`backend/internal/httpapi/auth_handlers.go`):
 
 | Action | Bucket and limit |
 | --- | --- |
@@ -136,6 +136,20 @@ per 15 minutes per user. Uploads are additionally capped at 5 MB.
 
 Operational notes:
 
+- **Cross-instance SSE fan-out & presence:** `eventHub` uses a fast in-process
+  delivery path paired with PostgreSQL `LISTEN`/`NOTIFY` (`realtime_events`)
+  so multiple API instances share real-time DM, notification, typing, and
+  presence events. Each payload carries a random origin instance ID so a
+  process skips self-origin notifications and avoids duplicate delivery. The
+  dedicated listener connection reconnects with exponential backoff (`500 ms`
+  to `15 s`).
+- **Rate-limit ceiling:** `auth.Service.Allow()` executes an upsert against
+  PostgreSQL (`auth_rate_limits`) on every rate-limited request. It is exact
+  across API processes with zero extra infrastructure, but a single hot bucket
+  becomes a contended row under heavy burst traffic (roughly 500–1,000+ req/s on
+  the same bucket, or visible row-lock waits in `pg_stat_activity`). When
+  approaching that ceiling, migrate hot read/write buckets to either an
+  in-process token bucket with periodic batched flush or Redis.
 - `TRUST_PROXY=1` is enabled in the container. The server reads the right-most
   valid IP in `X-Forwarded-For`. It must only run behind a proxy that overwrites
   or appends that header; exposing it directly allows IP spoofing for limits.

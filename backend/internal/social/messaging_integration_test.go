@@ -3,7 +3,6 @@ package social
 import (
 	"context"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -11,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	database "social-app/backend/internal/db"
+	"social-app/backend/migrations"
 )
 
 func TestMessagingPostgres(t *testing.T) {
@@ -18,10 +18,9 @@ func TestMessagingPostgres(t *testing.T) {
 	if url == "" {
 		t.Skip("TEST_DATABASE_URL is not configured")
 	}
-	t.Setenv("DATABASE_URL", url)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	pool, err := database.Open(ctx)
+	pool, err := database.Open(ctx, url)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,7 +34,7 @@ func TestMessagingPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer lock.Exec(context.Background(), `SELECT pg_advisory_unlock(812345678)`)
-	if err = database.Migrate(ctx, pool, filepath.Join("..", "..", "migrations")); err != nil {
+	if err = database.Migrate(ctx, pool, migrations.FS); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = pool.Exec(ctx, `TRUNCATE users CASCADE`); err != nil {

@@ -34,17 +34,17 @@ type Service struct {
 }
 
 type Profile struct {
-	UserID          string    `json:"user_id"`
-	Username        string    `json:"username"`
-	DisplayName     string    `json:"display_name"`
-	Bio             string    `json:"bio"`
-	AvatarURL       string    `json:"avatar_url,omitempty"`
-	FollowerCount   int64     `json:"follower_count"`
-	FollowingCount  int64     `json:"following_count"`
-	PostCount       int64     `json:"post_count"`
-	IsFollowing     bool      `json:"is_following"`
-	IsBlocked       bool      `json:"is_blocked"`
-	IsMe            bool      `json:"is_me"`
+	UserID           string    `json:"user_id"`
+	Username         string    `json:"username"`
+	DisplayName      string    `json:"display_name"`
+	Bio              string    `json:"bio"`
+	AvatarURL        string    `json:"avatar_url,omitempty"`
+	FollowerCount    int64     `json:"follower_count"`
+	FollowingCount   int64     `json:"following_count"`
+	PostCount        int64     `json:"post_count"`
+	IsFollowing      bool      `json:"is_following"`
+	IsBlocked        bool      `json:"is_blocked"`
+	IsMe             bool      `json:"is_me"`
 	IsPrivate        bool      `json:"is_private"`
 	ShowActiveStatus bool      `json:"show_active_status"`
 	IsVerified       bool      `json:"is_verified"`
@@ -805,9 +805,9 @@ SELECT p.id, p.caption, p.image_key, p.image_width, p.image_height, p.created_at
   EXISTS (SELECT 1 FROM follows f WHERE f.follower_id = $1 AND f.following_id = p.user_id),
   EXISTS (SELECT 1 FROM follow_requests fr WHERE fr.requester_id = $1 AND fr.recipient_id = p.user_id),
   (p.user_id = $1),
-  (SELECT count(*) FROM post_likes pl WHERE pl.post_id = p.id),
-  (SELECT count(*) FROM comments c WHERE c.post_id = p.id),
-  (SELECT count(*) FROM post_shares ps WHERE ps.post_id = p.id),
+  p.like_count::bigint,
+  p.comment_count::bigint,
+  p.share_count::bigint,
   EXISTS (SELECT 1 FROM post_likes pl WHERE pl.post_id = p.id AND pl.user_id = $1),
   EXISTS (SELECT 1 FROM post_bookmarks bm WHERE bm.post_id = p.id AND bm.user_id = $1)
 FROM posts p
@@ -894,9 +894,9 @@ SELECT p.id, p.caption, p.image_key, p.image_width, p.image_height, p.created_at
   EXISTS (SELECT 1 FROM follows f WHERE f.follower_id = $5 AND f.following_id = p.user_id),
   EXISTS (SELECT 1 FROM follow_requests fr WHERE fr.requester_id = $5 AND fr.recipient_id = p.user_id),
   (p.user_id = $5),
-  (SELECT count(*) FROM post_likes pl WHERE pl.post_id = p.id),
-  (SELECT count(*) FROM comments c WHERE c.post_id = p.id),
-  (SELECT count(*) FROM post_shares ps WHERE ps.post_id = p.id),
+  p.like_count::bigint,
+  p.comment_count::bigint,
+  p.share_count::bigint,
   EXISTS (SELECT 1 FROM post_likes pl WHERE pl.post_id = p.id AND pl.user_id = $5),
   EXISTS (SELECT 1 FROM post_bookmarks bm WHERE bm.post_id = p.id AND bm.user_id = $5)
 FROM posts p
@@ -1162,6 +1162,12 @@ WHERE c.id = $1 AND c.post_id = p.id AND (c.user_id = $2 OR p.user_id = $2)`, co
 }
 
 // SearchUsers matches active profiles by username or display name, ranked
+// escapeLikePattern escapes \, %, and _ so LIKE treats search input literally.
+func escapeLikePattern(s string) string {
+	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return r.Replace(s)
+}
+
 // exact username, username prefix, display-name prefix, then substring.
 func (s *Service) SearchUsers(ctx context.Context, viewerID, rawQuery, rawCursor string, limit int) (UserPage, error) {
 	if limit < 1 || limit > MaxPageSize {
@@ -1179,7 +1185,8 @@ func (s *Service) SearchUsers(ctx context.Context, viewerID, rawQuery, rawCursor
 	if cursor != nil {
 		cursorRank, cursorUsername = cursor.Rank, cursor.Username
 	}
-	// position() keeps % and _ literal so search input cannot act as a wildcard.
+	// Escape LIKE wildcards (\, %, _) so user input stays literal while using gin_trgm_ops indexes.
+	likePattern := "%" + escapeLikePattern(strings.ToLower(query)) + "%"
 	rows, err := s.DB.Query(ctx, `
 WITH matched AS (
   SELECT p.user_id, p.username, p.display_name, p.bio, p.created_at, p.avatar_key, p.is_private,
@@ -1197,8 +1204,8 @@ WITH matched AS (
     END AS rank
   FROM profiles p
   JOIN users u ON u.id = p.user_id AND u.status = 'active'
-  WHERE (position(lower($1) in lower(p.username)) > 0
-     OR position(lower($1) in lower(p.display_name)) > 0)
+  WHERE (lower(p.username::text) LIKE $6 ESCAPE '\'
+     OR lower(p.display_name) LIKE $6 ESCAPE '\')
     AND NOT EXISTS (SELECT 1 FROM user_blocks b WHERE (b.blocker_id = $4 AND b.blocked_id = p.user_id) OR (b.blocker_id = p.user_id AND b.blocked_id = $4))
 )
 SELECT user_id, username, display_name, bio, created_at,
@@ -1206,7 +1213,7 @@ SELECT user_id, username, display_name, bio, created_at,
 FROM matched
 WHERE ($2::int IS NULL OR (rank, lower(username)) > ($2::int, lower($3::text)))
 ORDER BY rank ASC, lower(username) ASC
-LIMIT $5`, query, cursorRank, cursorUsername, viewerID, limit+1)
+LIMIT $5`, query, cursorRank, cursorUsername, viewerID, limit+1, likePattern)
 	if err != nil {
 		return UserPage{}, err
 	}

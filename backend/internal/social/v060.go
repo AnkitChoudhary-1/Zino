@@ -97,9 +97,9 @@ SELECT p.id, p.caption, p.image_key, p.image_width, p.image_height, p.created_at
   EXISTS (SELECT 1 FROM follows f WHERE f.follower_id = $1 AND f.following_id = p.user_id),
   EXISTS (SELECT 1 FROM follow_requests fr WHERE fr.requester_id = $1 AND fr.recipient_id = p.user_id),
   p.user_id = $1,
-  (SELECT count(*) FROM post_likes pl WHERE pl.post_id = p.id),
-  (SELECT count(*) FROM comments c WHERE c.post_id = p.id),
-  (SELECT count(*) FROM post_shares ps WHERE ps.post_id = p.id),
+  p.like_count::bigint,
+  p.comment_count::bigint,
+  p.share_count::bigint,
   EXISTS (SELECT 1 FROM post_likes pl WHERE pl.post_id = p.id AND pl.user_id = $1),
   EXISTS (SELECT 1 FROM post_bookmarks bm WHERE bm.post_id = p.id AND bm.user_id = $1)
 FROM posts p

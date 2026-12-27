@@ -44,9 +44,9 @@ func (s *Service) Post(ctx context.Context, viewerID, postID string) (Post, erro
  EXISTS(SELECT 1 FROM follows f WHERE f.follower_id=$1 AND f.following_id=p.user_id),
  EXISTS(SELECT 1 FROM follow_requests fr WHERE fr.requester_id=$1 AND fr.recipient_id=p.user_id),
  (p.user_id=$1),
- (SELECT count(*) FROM post_likes l WHERE l.post_id=p.id),
- (SELECT count(*) FROM comments c WHERE c.post_id=p.id),
- (SELECT count(*) FROM post_shares ps WHERE ps.post_id=p.id),
+ p.like_count::bigint,
+ p.comment_count::bigint,
+ p.share_count::bigint,
  EXISTS(SELECT 1 FROM post_likes l WHERE l.post_id=p.id AND l.user_id=$1),
  EXISTS(SELECT 1 FROM post_bookmarks b WHERE b.post_id=p.id AND b.user_id=$1)
  FROM posts p JOIN profiles pr ON pr.user_id=p.user_id

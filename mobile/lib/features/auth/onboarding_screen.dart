@@ -1,10 +1,10 @@
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
-import '../../core/auth_api.dart';
-import '../../core/social_api.dart';
-import '../social/user_avatar.dart';
-import '../social/verified_badge.dart';
-import '../social/zino_colors.dart';
+import '../../data/auth_api.dart';
+import '../../data/social_api.dart';
+import '../shared/widgets/user_avatar.dart';
+import '../shared/widgets/verified_badge.dart';
+import '../shared/theme/zino_colors.dart';
 
 /// 3-step onboarding flow for new Zino accounts:
 /// 1) Username  2) Display Name & Date of Birth  3) Find users to follow

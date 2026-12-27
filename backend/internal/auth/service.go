@@ -323,6 +323,20 @@ func (s *Service) RevokeSession(ctx context.Context, userID, sessionID string) e
 	_, err := s.DB.Exec(ctx, `WITH revoked AS (UPDATE auth_sessions SET revoked_at=COALESCE(revoked_at,now()) WHERE id=$1 AND user_id=$2 RETURNING id) UPDATE auth_access_tokens SET revoked_at=COALESCE(revoked_at,now()) WHERE session_id IN (SELECT id FROM revoked)`, sessionID, userID)
 	return err
 }
+
+// VerifyUserPassword checks the given plaintext password against the active
+// user's stored Argon2id hash.
+func (s *Service) VerifyUserPassword(ctx context.Context, userID, password string) (bool, error) {
+	if s.DB == nil || password == "" {
+		return false, nil
+	}
+	var encoded, status string
+	err := s.DB.QueryRow(ctx, `SELECT password_hash, status FROM users WHERE id = $1::uuid`, userID).Scan(&encoded, &status)
+	if err != nil || status != "active" {
+		return false, err
+	}
+	return VerifyPassword(password, encoded)
+}
 func hashIP(raw string) []byte {
 	host, _, err := net.SplitHostPort(raw)
 	if err != nil {

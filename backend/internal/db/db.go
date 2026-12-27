@@ -3,15 +3,13 @@ package db
 import (
 	"context"
 	"fmt"
-	"os"
-	"path/filepath"
+	"io/fs"
 	"sort"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-func Open(ctx context.Context) (*pgxpool.Pool, error) {
-	url := os.Getenv("DATABASE_URL")
+func Open(ctx context.Context, url string) (*pgxpool.Pool, error) {
 	if url == "" {
 		return nil, fmt.Errorf("DATABASE_URL is required")
 	}
@@ -34,10 +32,10 @@ func Open(ctx context.Context) (*pgxpool.Pool, error) {
 	return pool, nil
 }
 
-// Migrate applies ordered SQL files. Each migration is committed atomically
-// and recorded before the next one starts.
-func Migrate(ctx context.Context, pool *pgxpool.Pool, directory string) error {
-	entries, err := filepath.Glob(filepath.Join(directory, "*.sql"))
+// Migrate applies ordered SQL migrations from fsys. Each migration is
+// committed atomically and recorded before the next one starts.
+func Migrate(ctx context.Context, pool *pgxpool.Pool, fsys fs.FS) error {
+	entries, err := fs.Glob(fsys, "*.sql")
 	if err != nil {
 		return err
 	}
@@ -45,8 +43,7 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool, directory string) error {
 	if _, err = pool.Exec(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())`); err != nil {
 		return err
 	}
-	for _, path := range entries {
-		name := filepath.Base(path)
+	for _, name := range entries {
 		var exists bool
 		if err = pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE name=$1)`, name).Scan(&exists); err != nil {
 			return err
@@ -54,7 +51,7 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool, directory string) error {
 		if exists {
 			continue
 		}
-		sql, err := os.ReadFile(path)
+		sql, err := fs.ReadFile(fsys, name)
 		if err != nil {
 			return fmt.Errorf("read migration %s: %w", name, err)
 		}

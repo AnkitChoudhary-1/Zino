@@ -11,13 +11,10 @@ import (
 	"time"
 )
 
-func TestNewU3FromEnvNotConfigured(t *testing.T) {
-	for _, name := range []string{"S3_ENDPOINT", "AWS_ENDPOINT_URL_S3", "S3_REGION", "AWS_REGION", "S3_BUCKET", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"} {
-		t.Setenv(name, "")
-	}
-	store, ok, err := NewU3FromEnv(context.Background())
+func TestNewU3NotConfigured(t *testing.T) {
+	store, ok, err := NewU3(context.Background(), Options{})
 	if err != nil || ok || store != nil {
-		t.Fatalf("NewU3FromEnv() = %v, %v, %v; want nil, false, nil", store, ok, err)
+		t.Fatalf("NewU3() = %v, %v, %v; want nil, false, nil", store, ok, err)
 	}
 }
 
@@ -42,16 +39,15 @@ func TestU3PutDeleteAndPresign(t *testing.T) {
 	}))
 	defer server.Close()
 
-	t.Setenv("S3_ENDPOINT", server.URL)
-	t.Setenv("AWS_ENDPOINT_URL_S3", "")
-	t.Setenv("S3_REGION", "auto")
-	t.Setenv("AWS_REGION", "")
-	t.Setenv("S3_BUCKET", "media-bucket")
-	t.Setenv("AWS_ACCESS_KEY_ID", "GKtestaccesskey")
-	t.Setenv("AWS_SECRET_ACCESS_KEY", "test-secret-key")
-	store, ok, err := NewU3FromEnv(context.Background())
+	store, ok, err := NewU3(context.Background(), Options{
+		Endpoint:  server.URL,
+		Region:    "auto",
+		Bucket:    "media-bucket",
+		AccessKey: "GKtestaccesskey",
+		SecretKey: "test-secret-key",
+	})
 	if err != nil || !ok {
-		t.Fatalf("NewU3FromEnv() = %v, %v", ok, err)
+		t.Fatalf("NewU3() = %v, %v", ok, err)
 	}
 	fixed := time.Date(2026, 12, 22, 11, 0, 0, 0, time.UTC)
 	store.now = func() time.Time { return fixed }

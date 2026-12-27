@@ -10,7 +10,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"sort"
 	"strings"
 	"time"
@@ -43,19 +42,22 @@ type U3 struct {
 	now       func() time.Time
 }
 
-// NewU3FromEnv returns nil, false, nil when U3 variables are not configured.
-func NewU3FromEnv(ctx context.Context) (*U3, bool, error) {
-	endpointRaw := strings.TrimSpace(os.Getenv("S3_ENDPOINT"))
-	if endpointRaw == "" {
-		endpointRaw = strings.TrimSpace(os.Getenv("AWS_ENDPOINT_URL_S3"))
-	}
-	region := strings.TrimSpace(os.Getenv("S3_REGION"))
-	if region == "" {
-		region = strings.TrimSpace(os.Getenv("AWS_REGION"))
-	}
-	bucket := strings.TrimSpace(os.Getenv("S3_BUCKET"))
-	accessKey := strings.TrimSpace(os.Getenv("AWS_ACCESS_KEY_ID"))
-	secretKey := strings.TrimSpace(os.Getenv("AWS_SECRET_ACCESS_KEY"))
+// Options configures a U3 media store.
+type Options struct {
+	Endpoint  string
+	Region    string
+	Bucket    string
+	AccessKey string
+	SecretKey string
+}
+
+// NewU3 returns nil, false, nil when any required option is empty.
+func NewU3(ctx context.Context, opts Options) (*U3, bool, error) {
+	endpointRaw := strings.TrimSpace(opts.Endpoint)
+	region := strings.TrimSpace(opts.Region)
+	bucket := strings.TrimSpace(opts.Bucket)
+	accessKey := strings.TrimSpace(opts.AccessKey)
+	secretKey := strings.TrimSpace(opts.SecretKey)
 	if endpointRaw == "" || region == "" || bucket == "" || accessKey == "" || secretKey == "" {
 		return nil, false, nil
 	}

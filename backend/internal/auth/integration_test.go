@@ -3,11 +3,11 @@ package auth
 import (
 	"context"
 	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
 	database "social-app/backend/internal/db"
+	"social-app/backend/migrations"
 )
 
 func TestAuthenticationLifecyclePostgres(t *testing.T) {
@@ -15,10 +15,9 @@ func TestAuthenticationLifecyclePostgres(t *testing.T) {
 	if url == "" {
 		t.Skip("TEST_DATABASE_URL is not configured")
 	}
-	t.Setenv("DATABASE_URL", url)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	pool, err := database.Open(ctx)
+	pool, err := database.Open(ctx, url)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,7 +31,7 @@ func TestAuthenticationLifecyclePostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer lockConn.Exec(context.Background(), `SELECT pg_advisory_unlock(812345678)`)
-	if err = database.Migrate(ctx, pool, filepath.Join("..", "..", "migrations")); err != nil {
+	if err = database.Migrate(ctx, pool, migrations.FS); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = pool.Exec(ctx, `TRUNCATE auth_rate_limits, auth_access_tokens, auth_sessions, auth_challenges, users CASCADE`); err != nil {

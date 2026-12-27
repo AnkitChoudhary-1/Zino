@@ -5,21 +5,22 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
-import 'package:social_app/core/auth_api.dart';
-import 'package:social_app/core/session_store.dart';
-import 'package:social_app/core/social_api.dart';
-import 'package:social_app/features/social/chat_screen.dart';
-import 'package:social_app/features/social/comments_screen.dart';
-import 'package:social_app/features/social/create_post_screen.dart';
-import 'package:social_app/features/social/discover_screen.dart';
-import 'package:social_app/features/social/feed_screen.dart';
-import 'package:social_app/features/social/home_shell.dart';
-import 'package:social_app/features/social/image_viewer_screen.dart';
-import 'package:social_app/features/social/messages_screen.dart';
-import 'package:social_app/features/social/notifications_screen.dart';
-import 'package:social_app/features/social/people_screen.dart';
-import 'package:social_app/features/social/post_detail_screen.dart';
-import 'package:social_app/features/social/profile_screen.dart';
+import 'package:social_app/data/auth_api.dart';
+import 'package:social_app/data/local/repo_cache.dart';
+import 'package:social_app/data/local/session_store.dart';
+import 'package:social_app/data/social_api.dart';
+import 'package:social_app/features/chat/chat_screen.dart';
+import 'package:social_app/features/feed/comments_screen.dart';
+import 'package:social_app/features/feed/create_post_screen.dart';
+import 'package:social_app/features/feed/discover_screen.dart';
+import 'package:social_app/features/feed/feed_screen.dart';
+import 'package:social_app/features/shell/home_shell.dart';
+import 'package:social_app/features/shared/widgets/image_viewer_screen.dart';
+import 'package:social_app/features/chat/messages_screen.dart';
+import 'package:social_app/features/notifications/notifications_screen.dart';
+import 'package:social_app/features/profile/people_screen.dart';
+import 'package:social_app/features/feed/post_detail_screen.dart';
+import 'package:social_app/features/profile/profile_screen.dart';
 
 class MemoryStore implements SessionStore {
   String? access, refresh;
@@ -44,6 +45,9 @@ class MemoryStore implements SessionStore {
 }
 
 void main() {
+  setUp(() async {
+    await RepoCache.instance.clearAll();
+  });
   test('feed retries after refreshing and parses posts', () async {
     final store = MemoryStore()
       ..access = 'old'

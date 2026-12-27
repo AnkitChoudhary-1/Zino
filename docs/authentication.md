@@ -17,9 +17,9 @@ The backend refuses authentication when PostgreSQL or SMTP is not configured. It
 - Opaque refresh-token generation and SHA-256 storage hashing: implemented in `token.go`.
 - Email and password validation: implemented in `validation.go`.
 - PostgreSQL session rotation query contract: drafted in `queries.sql`.
-- Flutter refresh-token storage: uses platform secure storage in `mobile/lib/core/session_store.dart`.
+- Flutter refresh-token storage: uses platform secure storage in `mobile/lib/data/local/session_store.dart`.
 - Login, refresh, logout, and authenticated session API client: connected through a short-lived access token and secure refresh-token storage.
-- Database-backed rate-limit buckets for every auth/session endpoint, with separate IP and hashed account/token buckets (`backend/cmd/api/main.go`, `backend/internal/auth/service.go`); covered by disposable-PostgreSQL handler tests in `backend/cmd/api/auth_limits_test.go`.
+- Database-backed rate-limit buckets for every auth/session endpoint, with separate IP and hashed account/token buckets (`backend/internal/httpapi/auth_handlers.go`, `backend/internal/auth/service.go`); covered by disposable-PostgreSQL handler tests in `backend/internal/httpapi/auth_limits_test.go`.
 - Verification and reset-code delivery: implemented through Resend (`RESEND_API_KEY`, `RESEND_FROM`) or TLS SMTP (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM`); Resend takes precedence when its API key is set.
 - Email verification endpoint: `POST /v1/auth/verify-email` with `{ "token": "..." }`; the challenge is consumed atomically and expires after 24 hours.
 - Password reset: `POST /v1/auth/password-reset/request` and `POST /v1/auth/password-reset/complete`; reset invalidates every existing session and access token.

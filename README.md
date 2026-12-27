@@ -39,7 +39,7 @@ Authentication and the social core are implemented:
 - Flutter Cupertino flows for signup, verification, reset, login, Following/Explore feeds, Discover search, create post, post details/caption editing/likes/comments, Activity notifications with an unread badge, profiles/follow requests/private accounts, follow lists, profile editing with avatar, blocking/reporting, saved posts, active sessions, secure token storage, and a Messages inbox/chat (with unread badge on Feed and Message buttons on profiles)
 - Automatic Flutter access-token renewal and startup session restoration
 
-Validation passes with `go test ./...`, `go vet ./...`, `flutter analyze`, and `flutter test`. PostgreSQL integration tests pass against a disposable PostgreSQL 18 instance with `TEST_DATABASE_URL` set.
+Validation passes with `go test ./...`, `go vet ./...`, `flutter analyze`, and `flutter test`. PostgreSQL integration tests pass against a disposable PostgreSQL 17 instance with `TEST_DATABASE_URL` set.
 
 ### Social API
 
@@ -49,6 +49,8 @@ All social endpoints require `Authorization: Bearer <access_token>`:
 | --- | --- | --- |
 | `GET` | `/v1/me` | Current profile |
 | `PATCH` | `/v1/me` | Update `username`, `display_name`, `bio`, or `is_private` |
+| `GET` | `/v1/me/export` | Export the current user's data as JSON (no password hash, tokens, or media bytes; 3/hour limit) |
+| `DELETE` | `/v1/me` | Permanently delete the current account, owned data, sessions, and stored media (`{"password": "..."}`; 5/15 min limit) |
 | `PUT` / `DELETE` | `/v1/me/avatar` | Upload (`multipart/form-data` field `image`) or remove the current user's avatar |
 | `GET` | `/v1/profiles/{username}` | Profile, privacy, follow/request, block, and content-access state |
 | `POST` / `DELETE` | `/v1/profiles/{username}/follow` | Follow, request access, unfollow, or cancel a pending request (`204`) |
@@ -100,14 +102,15 @@ Page size defaults to 20 (maximum 50). Feed, Explore, bookmarks, profile-post, l
 
 Private accounts keep their existing followers. Following a private account creates a pending request instead of a follow; cancelling is done by unfollowing. Declining deletes the request; accepting creates the follow and its notification. Switching a private account back to public accepts all eligible pending requests. While a post or account is outside the viewer's visibility, all content routes, likes, comments, bookmarks, follow lists, notifications, and image bytes are filtered or return `404`. Blocks also remove follows, pending requests, and notifications in both directions. Notifications are never created for self-actions; unliking, unfollowing, deleting a comment, or deleting a post removes matching notifications. Notification routes share the `notify-user` rate limit (600 requests per 15 minutes per user).
 
-Direct messages are one-to-one text conversations between active accounts. A pair shares one conversation; creating it is idempotent, and an empty conversation stays hidden from the inbox until the first message is sent. Each user can only see conversations they participate in, and messages are limited to 1–2,000 characters while inbox previews are truncated to 160 characters. Blocking either participant deletes the conversation and its messages, so unblocking starts a fresh empty thread; sends and blocks are serialized so messages cannot slip into a thread being blocked. The Flutter chat polls every 5 seconds while open and marks incoming messages read once loaded. Conversation and read routes share the `message-user` rate limit (1,200 requests per 15 minutes per user), sending uses `message-send` (300), starting conversations uses `conversation-start` (120), and marking read uses `message-read` (600).
+Direct messages are one-to-one text conversations between active accounts. A pair shares one conversation; creating it is idempotent, and an empty conversation stays hidden from the inbox until the first message is sent. Each user can only see conversations they participate in, and messages are limited to 1–2,000 characters while inbox previews are truncated to 160 characters. Blocking either participant deletes the conversation and its messages, so unblocking starts a fresh empty thread; sends and blocks are serialized so messages cannot slip into a thread being blocked. The Flutter chat is driven by SSE events (`message.new`, `message.updated`, `message.reaction`, `message.read`, `typing`) with a 60-second reconciliation fallback poll and exponential backoff reconnect (`Last-Event-ID`). Conversation and read routes share the `message-user` rate limit (1,200 requests per 15 minutes per user), sending uses `message-send` (300), starting conversations uses `conversation-start` (120), and marking read uses `message-read` (600).
 
 Post images are streamed by the API so access can be revoked when privacy or blocks change. The `image_url` value in post and notification payloads is the authenticated `/v1/posts/{id}/image` path, not a reusable storage URL. Because older clients fetched `image_url` directly without authentication, deploy the API update together with the updated APK; old clients will not render post images after the backend switches to authenticated streaming.
 
 ## Live API
 
 - Base URL: `https://16.4.64.9.sslip.io`
-- Health check: `GET https://16.4.64.9.sslip.io/healthz`
+- Health check (liveness): `GET https://16.4.64.9.sslip.io/healthz`
+- Readiness check (DB ping + media status): `GET https://16.4.64.9.sslip.io/readyz`
 - Build identifier: `GET https://16.4.64.9.sslip.io/version` (returns version and source commit)
 - Hosting: AWS EC2 `t4g.small` (ARM64, Ubuntu 26.04 LTS, 20 GiB gp3) in Mumbai (`ap-south-1`), Elastic IP `16.4.64.9`
 - Reverse proxy: Caddy 2 (automatic Let's Encrypt HTTPS)
@@ -130,9 +133,20 @@ Email was switched from Resend's testing sender because Resend rejects free publ
 ## Layout
 
 - `backend/` — Go API and PostgreSQL migrations
+  - `cmd/api/` — entry point: loads config, opens the database, applies embedded migrations, starts the HTTP server
+  - `internal/config/` — environment parsing and defaults
+  - `internal/httpapi/` — HTTP routes, middleware, handlers, and request/response mapping
+  - `internal/realtime/` — in-process SSE hub
+  - `internal/social/`, `internal/auth/`, `internal/media/`, `internal/push/`, `internal/db/` — domain services and integrations
+  - `migrations/` — SQL migrations embedded into the binary
+  - `scripts/` — disposable-database benchmark helpers
 - `mobile/` — Flutter Cupertino app
+  - `lib/app/` — app shell and theme wiring
+  - `lib/core/` — platform services (secure storage bridge, push notifications)
+  - `lib/data/` — transport, auth, feature APIs, models, local cache/session storage, repositories
+  - `lib/features/` — screens and widgets grouped by feature (`auth`, `feed`, `chat`, `profile`, `notifications`, `shell`, `shared`)
 - `docs/` — security and API decisions
-- `Dockerfile` — production API image (unprivileged user, migrations included, `/healthz` health check)
+- `Dockerfile` — production API image (unprivileged user, migrations embedded, `/healthz` health check)
 
 ## Configuration
 
@@ -146,7 +160,7 @@ The API reads secrets from the environment; never commit them.
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM` | TLS SMTP delivery when Resend is not configured (production uses DNSExit: `relay.dnsexit.com`, port `587`, sender `Social App <noreply@isolate.work.gd>`). |
 | `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_FORCE_PATH_STYLE`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | U3/S3-compatible media storage (injected by `altr u3 attach social-app-media social-app-api`; the bucket is private and post images are streamed by the API after access checks). Without these variables, image posting is disabled and social endpoints return `media_not_configured` for uploads. |
 | `LISTEN_ADDR` | API listen address (default `:8080`). |
-| `MIGRATIONS_DIR` | Migration directory (default `migrations`; container image uses `/app/migrations`). |
+| `MIGRATIONS_DIR` | Optional migration directory override; when unset the API applies the migrations embedded in the binary. |
 | `TRUST_PROXY` | Set to `1` only behind a reverse proxy that manages `X-Forwarded-For` (enabled in the production image). |
 | `PUBLIC_BASE_URL` | Optional HTTPS origin used when generating external share links; derived from the forwarded host/proto when omitted. |
 
@@ -185,7 +199,7 @@ DATABASE_URL='postgres:///social_app?sslmode=disable' go run ./cmd/api
 
 ## Backend deployment
 
-Build locally with `docker build -t social-app-api .`. The container runs as an unprivileged user and applies migrations from `/app/migrations` at startup. Configure `DATABASE_URL` plus either the `SMTP_*` variables or `RESEND_API_KEY`/`RESEND_FROM` through the deployment platform's encrypted secret store. Never commit `deploy.env`, SMTP passwords, or API keys. Release images embed the commit and version through build arguments; verify them at `GET /version`.
+Build locally with `docker build -t social-app-api .`. The container runs as an unprivileged user and applies the migrations embedded in the binary at startup (`MIGRATIONS_DIR` can override with a directory on disk). Configure `DATABASE_URL` plus either the `SMTP_*` variables or `RESEND_API_KEY`/`RESEND_FROM` through the deployment platform's encrypted secret store. Never commit `deploy.env`, SMTP passwords, or API keys. Release images embed the commit and version through build arguments; verify them at `GET /version`.
 
 CI (`.github/workflows/build.yml`) tests Go against a disposable PostgreSQL service and runs Flutter analysis/tests plus gitleaks; on `main` it publishes `ghcr.io/ankitchoudhary-1/social-app-api:sha-<commit>`, provenance/SBOM attestations, and a cosign keyless signature. Verify and pin the image digest as described in [docs/release-verification.md](docs/release-verification.md); avoid deploying the mutable `latest` tag. The workflow token is read-only except for the publish/sign job, and all third-party actions are pinned to commit SHAs. After the repository becomes public, CodeQL runs on pushes and pull requests and dependency review runs on pull requests.
 
@@ -195,4 +209,4 @@ PostgreSQL integration tests execute `TRUNCATE ... CASCADE` and therefore must o
 TEST_DATABASE_URL='postgres:///social_app_test?sslmode=disable' go test ./... -count=1
 ```
 
-The HTTP handlers' auth rate-limit test (`backend/cmd/api/auth_limits_test.go`) also requires `TEST_DATABASE_URL` and uses the same disposable database.
+The HTTP handlers' auth rate-limit test (`backend/internal/httpapi/auth_limits_test.go`) also requires `TEST_DATABASE_URL` and uses the same disposable database.

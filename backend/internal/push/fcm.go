@@ -53,9 +53,9 @@ type Message struct {
 	DataOnly bool
 }
 
-// NewFromEnv loads FCM credentials from FCM_CREDENTIALS_FILE (or returns nil, false, nil if unset).
-func NewFromEnv() (*Client, bool, error) {
-	path := strings.TrimSpace(os.Getenv("FCM_CREDENTIALS_FILE"))
+// NewFromFile loads FCM credentials from path (or returns nil, false, nil if path is empty).
+func NewFromFile(path string) (*Client, bool, error) {
+	path = strings.TrimSpace(path)
 	if path == "" {
 		return nil, false, nil
 	}

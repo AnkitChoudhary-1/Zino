@@ -3,11 +3,11 @@ import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
-import 'package:social_app/core/auth_api.dart';
-import 'package:social_app/core/session_store.dart';
-import 'package:social_app/core/social_api.dart';
-import 'package:social_app/features/social/feed_screen.dart';
-import 'package:social_app/features/social/share_sheet.dart';
+import 'package:social_app/data/auth_api.dart';
+import 'package:social_app/data/local/session_store.dart';
+import 'package:social_app/data/social_api.dart';
+import 'package:social_app/features/feed/feed_screen.dart';
+import 'package:social_app/features/feed/widgets/share_sheet.dart';
 
 class _MemStore implements SessionStore {
   String? access = 'a', refresh = 'r';

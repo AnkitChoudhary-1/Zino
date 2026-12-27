@@ -4,10 +4,10 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
-import 'package:social_app/core/auth_api.dart';
-import 'package:social_app/core/session_store.dart';
+import 'package:social_app/data/auth_api.dart';
+import 'package:social_app/data/local/session_store.dart';
 import 'package:social_app/features/auth/auth_screen.dart';
-import 'package:social_app/features/auth/zino_logo.dart';
+import 'package:social_app/features/shared/widgets/zino_logo.dart';
 
 class MemoryStore implements SessionStore {
   String? access, refresh;
