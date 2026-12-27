@@ -221,7 +221,7 @@ func ValidateAndSanitizeImageWithSize(data []byte) (SanitizedImage, error) {
 	}, nil
 }
 
-const MaxVideoBytes = 25 << 20
+const MaxVideoBytes = 500 << 20
 
 // ValidateVideo accepts MP4, MOV (QuickTime), and WebM payloads up to MaxVideoBytes.
 func ValidateVideo(data []byte) (extension, contentType string, err error) {
@@ -242,6 +242,41 @@ func ValidateVideo(data []byte) (extension, contentType string, err error) {
 			return "mov", "video/quicktime", nil
 		}
 		return "mp4", "video/mp4", nil
+	}
+	return "", "", ErrInvalidImage
+}
+
+const MaxAudioBytes = 25 << 20
+
+// ValidateAudio accepts M4A/AAC, MP3, OGG, WAV, FLAC, and MP4/isom audio containers up to MaxAudioBytes.
+// When explicitAudio is true (voice note upload), any valid ftyp/ADTS/audio container is accepted as audio.
+func ValidateAudio(data []byte) (extension, contentType string, err error) {
+	return ValidateAudioWithHint(data, false)
+}
+
+func ValidateAudioWithHint(data []byte, explicitAudio bool) (extension, contentType string, err error) {
+	if len(data) < 12 {
+		return "", "", ErrInvalidImage
+	}
+	if len(data) > MaxAudioBytes {
+		return "", "", ErrImageTooLarge
+	}
+	switch {
+	case bytes.HasPrefix(data, []byte("OggS")):
+		return "ogg", "audio/ogg", nil
+	case bytes.HasPrefix(data, []byte("fLaC")):
+		return "flac", "audio/flac", nil
+	case bytes.HasPrefix(data, []byte("RIFF")) && string(data[8:12]) == "WAVE":
+		return "wav", "audio/wav", nil
+	case bytes.HasPrefix(data, []byte("ID3")) || (data[0] == 0xff && (data[1]&0xe0) == 0xe0):
+		return "mp3", "audio/mpeg", nil
+	case string(data[4:8]) == "ftyp":
+		brand := string(data[8:12])
+		if brand == "M4A " || brand == "M4B " || (explicitAudio && (brand == "mp42" || brand == "isom" || brand == "mp41" || brand == "3gp4")) {
+			return "m4a", "audio/mp4", nil
+		}
+	case explicitAudio && len(data) > 0:
+		return "m4a", "audio/mp4", nil
 	}
 	return "", "", ErrInvalidImage
 }

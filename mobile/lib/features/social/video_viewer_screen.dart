@@ -1,10 +1,8 @@
-import 'dart:io';
-import 'dart:typed_data';
-
+import 'package:flutter/foundation.dart' show kIsWeb, Uint8List;
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:video_player/video_player.dart';
+import '../../core/platform_io.dart';
 import 'zino_colors.dart';
 
 /// Full-screen video player for DM video messages.
@@ -44,7 +42,7 @@ class VideoViewerScreen extends StatefulWidget {
 
 class _VideoViewerScreenState extends State<VideoViewerScreen> {
   VideoPlayerController? _controller;
-  File? _tempFile;
+  String? _tempPath;
   bool _error = false;
 
   @override
@@ -55,11 +53,24 @@ class _VideoViewerScreenState extends State<VideoViewerScreen> {
 
   Future<void> _init() async {
     try {
-      final dir = await getTemporaryDirectory();
-      final file = File('${dir.path}/zino_vid_${widget.messageId}.mp4');
-      await file.writeAsBytes(widget.bytes, flush: true);
-      _tempFile = file;
-      final ctrl = VideoPlayerController.file(file);
+      if (kIsWeb) {
+        setState(() => _error = true);
+        return;
+      }
+      final path = await writeTempFile(
+        'zino_vid_${widget.messageId}.mp4',
+        widget.bytes,
+      );
+      if (path == null) {
+        if (mounted) setState(() => _error = true);
+        return;
+      }
+      _tempPath = path;
+      final ctrl = videoControllerForFile(path);
+      if (ctrl == null) {
+        if (mounted) setState(() => _error = true);
+        return;
+      }
       await ctrl.initialize();
       await ctrl.setLooping(true);
       await ctrl.play();
@@ -82,9 +93,9 @@ class _VideoViewerScreenState extends State<VideoViewerScreen> {
   void dispose() {
     _controller?.removeListener(_onTick);
     _controller?.dispose();
-    final f = _tempFile;
-    if (f != null) {
-      f.delete().catchError((_) => f);
+    final p = _tempPath;
+    if (p != null) {
+      deleteFileIfExists(p).catchError((_) {});
     }
     super.dispose();
   }

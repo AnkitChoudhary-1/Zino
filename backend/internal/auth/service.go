@@ -171,14 +171,28 @@ func (s *Service) ResetPassword(ctx context.Context, rawToken, password string) 
 	return tx.Commit(ctx)
 }
 
-func (s *Service) Login(ctx context.Context, email, password, userAgent, remoteAddr string) (LoginResult, error) {
-	email, err := NormalizeEmail(email)
-	if err != nil {
-		return LoginResult{}, fmt.Errorf("invalid credentials")
-	}
+func (s *Service) Login(ctx context.Context, identifier, password, userAgent, remoteAddr string) (LoginResult, error) {
+	raw := strings.TrimSpace(identifier)
 	var id, encoded, status string
 	var verified *time.Time
-	err = s.DB.QueryRow(ctx, `SELECT id,password_hash,status,email_verified_at FROM users WHERE email=$1`, email).Scan(&id, &encoded, &status, &verified)
+	var err error
+	if strings.Contains(raw, "@") && !strings.HasPrefix(raw, "@") {
+		email, nerr := NormalizeEmail(raw)
+		if nerr != nil {
+			return LoginResult{}, fmt.Errorf("invalid credentials")
+		}
+		err = s.DB.QueryRow(ctx, `SELECT id,password_hash,status,email_verified_at FROM users WHERE email=$1`, email).Scan(&id, &encoded, &status, &verified)
+	} else {
+		username := strings.ToLower(strings.TrimPrefix(raw, "@"))
+		if len(username) < 3 || len(username) > 30 {
+			return LoginResult{}, fmt.Errorf("invalid credentials")
+		}
+		err = s.DB.QueryRow(ctx, `
+SELECT u.id, u.password_hash, u.status, u.email_verified_at
+FROM users u
+JOIN profiles p ON p.user_id = u.id
+WHERE p.username = $1`, username).Scan(&id, &encoded, &status, &verified)
+	}
 	if err != nil {
 		return LoginResult{}, fmt.Errorf("invalid credentials")
 	}

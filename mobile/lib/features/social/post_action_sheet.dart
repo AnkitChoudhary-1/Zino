@@ -6,6 +6,7 @@ import 'share_sheet.dart';
 enum PostAction {
   share,
   editCaption,
+  postSettings,
   revokeShareLinks,
   deletePost,
   reportPost,
@@ -35,6 +36,11 @@ Future<void> showPostActionSheet(
             key: const ValueKey('post-action-edit'),
             onPressed: () => Navigator.pop(ctx, PostAction.editCaption),
             child: const Text('Edit caption'),
+          ),
+          CupertinoActionSheetAction(
+            key: const ValueKey('post-action-settings'),
+            onPressed: () => Navigator.pop(ctx, PostAction.postSettings),
+            child: const Text('Post settings'),
           ),
           if (post.shareCount > 0)
             CupertinoActionSheetAction(
@@ -81,6 +87,14 @@ Future<void> showPostActionSheet(
         onSessionExpired: onSessionExpired,
         onPostChanged: onPostChanged,
       );
+    case PostAction.postSettings:
+      await _editPostSettings(
+        context,
+        api: api,
+        post: post,
+        onSessionExpired: onSessionExpired,
+        onPostChanged: onPostChanged,
+      );
     case PostAction.revokeShareLinks:
       await _revokeShareLinks(
         context,
@@ -121,6 +135,175 @@ Future<void> _showInfo(BuildContext context, String title, String body) async {
       ],
     ),
   );
+}
+
+Future<void> _editPostSettings(
+  BuildContext context, {
+  required SocialApi api,
+  required PostItem post,
+  required VoidCallback onSessionExpired,
+  ValueChanged<PostItem>? onPostChanged,
+}) async {
+  final updated = await Navigator.of(context, rootNavigator: true).push<PostItem>(
+    CupertinoPageRoute(
+      fullscreenDialog: true,
+      builder: (_) => _PostSettingsScreen(
+        api: api,
+        post: post,
+        onSessionExpired: onSessionExpired,
+      ),
+    ),
+  );
+  if (updated != null) onPostChanged?.call(updated);
+}
+
+class _PostSettingsScreen extends StatefulWidget {
+  const _PostSettingsScreen({
+    required this.api,
+    required this.post,
+    required this.onSessionExpired,
+  });
+
+  final SocialApi api;
+  final PostItem post;
+  final VoidCallback onSessionExpired;
+
+  @override
+  State<_PostSettingsScreen> createState() => _PostSettingsScreenState();
+}
+
+class _PostSettingsScreenState extends State<_PostSettingsScreen> {
+  late final TextEditingController location =
+      TextEditingController(text: widget.post.location);
+  late bool commentsDisabled = widget.post.commentsDisabled;
+  late bool hideLikeCount = widget.post.hideLikeCount;
+  late bool sharingDisabled = widget.post.sharingDisabled;
+  late String visibility = widget.post.visibility;
+  bool saving = false;
+  String notice = '';
+
+  @override
+  void dispose() {
+    location.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    if (saving) return;
+    setState(() {
+      saving = true;
+      notice = '';
+    });
+    try {
+      final updated = await widget.api.updatePost(
+        widget.post.id,
+        commentsDisabled: commentsDisabled,
+        hideLikeCount: hideLikeCount,
+        sharingDisabled: sharingDisabled,
+        visibility: visibility,
+        location: location.text.trim(),
+      );
+      if (mounted) Navigator.of(context).pop(updated);
+    } on SessionExpired {
+      if (mounted) widget.onSessionExpired();
+    } on SocialException catch (e) {
+      if (mounted) setState(() => notice = e.message);
+    } catch (_) {
+      if (mounted) setState(() => notice = 'Could not save settings.');
+    } finally {
+      if (mounted) setState(() => saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    Widget row(String title, bool value, ValueChanged<bool> onChanged) =>
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 10),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(title,
+                    style: const TextStyle(
+                        fontSize: 15, fontWeight: FontWeight.w600)),
+              ),
+              CupertinoSwitch(
+                value: value,
+                activeTrackColor: const Color(0xFFDC3054),
+                onChanged: saving ? null : onChanged,
+              ),
+            ],
+          ),
+        );
+
+    return CupertinoPageScaffold(
+      navigationBar: CupertinoNavigationBar(
+        middle: const Text('Post settings'),
+        leading: CupertinoButton(
+          padding: EdgeInsets.zero,
+          onPressed: saving ? null : () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        trailing: CupertinoButton(
+          padding: EdgeInsets.zero,
+          onPressed: saving ? null : _save,
+          child: saving
+              ? const CupertinoActivityIndicator()
+              : const Text(
+                  'Save',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w700,
+                    color: Color(0xFFDC3054),
+                  ),
+                ),
+        ),
+      ),
+      child: SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            if (notice.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: Text(notice,
+                    style: const TextStyle(color: Color(0xFFDC3054))),
+              ),
+            const Text('Audience',
+                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
+            const SizedBox(height: 8),
+            CupertinoSlidingSegmentedControl<String>(
+              groupValue: visibility,
+              onValueChanged: (v) {
+                if (v != null && !saving) setState(() => visibility = v);
+              },
+              children: const {
+                'default': Text('Everyone'),
+                'followers': Text('Followers'),
+                'only_me': Text('Only me'),
+              },
+            ),
+            const SizedBox(height: 16),
+            const Text('Location',
+                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
+            const SizedBox(height: 6),
+            CupertinoTextField(
+              controller: location,
+              placeholder: 'Add location',
+              maxLength: 120,
+              padding: const EdgeInsets.all(12),
+            ),
+            const SizedBox(height: 16),
+            row('Turn off commenting', commentsDisabled,
+                (v) => setState(() => commentsDisabled = v)),
+            row('Hide like count', hideLikeCount,
+                (v) => setState(() => hideLikeCount = v)),
+            row('Disable sharing', sharingDisabled,
+                (v) => setState(() => sharingDisabled = v)),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 Future<void> _editCaption(

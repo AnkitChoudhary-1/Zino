@@ -90,7 +90,8 @@ class AuthApi {
     required Map<String, String> fields,
     required String fileField,
     required List<({List<int> bytes, String filename})> files,
-    Duration timeout = const Duration(seconds: 60),
+    void Function(int sent, int total)? onProgress,
+    Duration timeout = const Duration(minutes: 10),
   }) {
     return _authorizedSend((access) {
       final request = http.MultipartRequest(method, baseUri.resolve(path))
@@ -105,7 +106,8 @@ class AuthApi {
           filename: file.filename,
         ));
       }
-      return request;
+      if (onProgress == null) return request;
+      return _ProgressMultipartRequest(request, onProgress);
     }, timeout);
   }
 
@@ -133,7 +135,8 @@ class AuthApi {
         body: {'email': email.trim(), 'password': password});
     if (response.statusCode != 200) {
       // Surface a generic message; never display or log server internals.
-      throw AuthException('Unable to sign in. Check your email and password.');
+      throw AuthException(
+          'Unable to sign in. Check your email/username and password.');
     }
     final body = jsonDecode(response.body) as Map<String, dynamic>;
     final refresh = body['refresh_token'];
@@ -265,4 +268,31 @@ class AuthException implements Exception {
   const AuthException(this.message);
   @override
   String toString() => message;
+}
+
+class _ProgressMultipartRequest extends http.BaseRequest {
+  _ProgressMultipartRequest(http.MultipartRequest inner, this._onProgress)
+      : _stream = inner.finalize(),
+        super(inner.method, inner.url) {
+    headers.addAll(inner.headers);
+    followRedirects = inner.followRedirects;
+    contentLength = inner.contentLength;
+  }
+
+  final http.ByteStream _stream;
+  final void Function(int sent, int total) _onProgress;
+
+  @override
+  http.ByteStream finalize() {
+    super.finalize();
+    final total = contentLength ?? 0;
+    var sent = 0;
+    return http.ByteStream(
+      _stream.map((chunk) {
+        sent += chunk.length;
+        _onProgress(sent, total);
+        return chunk;
+      }),
+    );
+  }
 }

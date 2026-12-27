@@ -1,10 +1,15 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:http/http.dart' as http;
+import '../../core/platform_io.dart';
 
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/services.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:record/record.dart';
 import '../../core/auth_api.dart';
 import '../../core/social_api.dart';
 import 'dm_hold_menu.dart';
@@ -16,6 +21,7 @@ import 'rich_text.dart';
 import 'time_format.dart';
 import 'user_avatar.dart';
 import 'video_viewer_screen.dart';
+import 'voice_message_bubble.dart';
 import 'zino_colors.dart';
 
 class ChatScreen extends StatefulWidget {
@@ -44,12 +50,15 @@ class ChatScreen extends StatefulWidget {
 
 class _ChatScreenState extends State<ChatScreen> {
   final compose = TextEditingController();
+  final searchController = TextEditingController();
   final scroll = ScrollController();
+  final AudioRecorder _recorder = AudioRecorder();
   final Map<String, Uint8List> _mediaCache = {};
   final Set<String> _mediaLoading = {};
   final Map<String, GlobalKey> _messageKeys = {};
   ConversationItem? conversation;
   List<MessageItem> messages = [];
+  List<MessageItem> searchResults = [];
   MessageItem? replyingTo;
   MessageItem? editingMessage;
   String? nextCursor;
@@ -62,6 +71,11 @@ class _ChatScreenState extends State<ChatScreen> {
   bool polling = false;
   bool loadFailed = false;
   bool peerTyping = false;
+  bool searchOpen = false;
+  bool searching = false;
+  bool recording = false;
+  int recordSeconds = 0;
+  Timer? _recordTimer;
   Timer? pollTimer;
   Timer? typingCooldown;
   Timer? peerTypingTimer;
@@ -84,9 +98,116 @@ class _ChatScreenState extends State<ChatScreen> {
     typingCooldown?.cancel();
     peerTypingTimer?.cancel();
     highlightTimer?.cancel();
+    _recordTimer?.cancel();
+    _recorder.dispose();
+    searchController.dispose();
     compose.dispose();
     scroll.dispose();
     super.dispose();
+  }
+
+  Future<void> _toggleRecording() async {
+    if (sending) return;
+    if (recording) {
+      _recordTimer?.cancel();
+      try {
+        final path = await _recorder.stop();
+        setState(() {
+          recording = false;
+          recordSeconds = 0;
+        });
+        if (path == null || !mounted) return;
+        final Uint8List bytes;
+        if (kIsWeb) {
+          final resp = await http.get(Uri.parse(path));
+          bytes = resp.bodyBytes;
+        } else {
+          final raw = await readFileBytes(path);
+          await deleteFileIfExists(path);
+          if (raw == null) return;
+          bytes = raw;
+        }
+        if (bytes.isEmpty || !mounted) return;
+        setState(() {
+          sending = true;
+          notice = '';
+        });
+        final created = await widget.api.sendMediaMessage(
+          widget.conversationId,
+          imageBytes: bytes,
+          filename: 'voice.m4a',
+          replyToId: replyingTo?.id,
+          kind: 'audio',
+        );
+        if (!mounted) return;
+        _mediaCache[created.id] = bytes;
+        setState(() {
+          messages = [...messages, created]..sort(_compareMessages);
+          replyingTo = null;
+        });
+        _scrollToBottom();
+      } on SessionExpired {
+        if (mounted) widget.onSessionExpired();
+      } catch (_) {
+        if (mounted) setState(() => notice = 'Could not send voice message.');
+      } finally {
+        if (mounted) setState(() => sending = false);
+      }
+      return;
+    }
+
+    try {
+      final hasPerm = await _recorder.hasPermission();
+      if (!hasPerm) {
+        if (mounted) setState(() => notice = 'Microphone permission needed.');
+        return;
+      }
+      String outPath = '';
+      if (!kIsWeb) {
+        final dir = await getTemporaryDirectory();
+        outPath =
+            '${dir.path}/zino_rec_${DateTime.now().millisecondsSinceEpoch}.m4a';
+      }
+      await _recorder.start(
+        const RecordConfig(encoder: AudioEncoder.aacLc, bitRate: 64000),
+        path: outPath,
+      );
+      if (!mounted) return;
+      setState(() {
+        recording = true;
+        recordSeconds = 0;
+        notice = '';
+      });
+      _recordTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (mounted) setState(() => recordSeconds++);
+      });
+    } catch (_) {
+      if (mounted) setState(() => notice = 'Could not start recording.');
+    }
+  }
+
+  Future<void> _runSearch(String query) async {
+    final q = query.trim();
+    if (q.isEmpty) {
+      setState(() {
+        searchResults = [];
+        searching = false;
+      });
+      return;
+    }
+    setState(() => searching = true);
+    try {
+      final found = await widget.api.searchMessages(widget.conversationId, q);
+      if (!mounted) return;
+      setState(() {
+        searchResults = found;
+        searching = false;
+      });
+    } on SessionExpired {
+      if (mounted) widget.onSessionExpired();
+    } catch (_) {
+      if (mounted) setState(() => searching = false);
+    }
   }
 
   void _onRealtimeEvent() {
@@ -432,7 +553,7 @@ class _ChatScreenState extends State<ChatScreen> {
               Navigator.pop(ctx);
               _pickAndSendVideo();
             },
-            child: const Text('Send Video (max 25 MB)'),
+            child: const Text('Send Video (max 500 MB)'),
           ),
         ],
         cancelButton: CupertinoActionSheetAction(
@@ -452,8 +573,8 @@ class _ChatScreenState extends State<ChatScreen> {
       );
       if (file == null || !mounted) return;
       final bytes = await file.readAsBytes();
-      if (bytes.length > (25 << 20)) {
-        setState(() => notice = 'Video must be 25 MB or smaller.');
+      if (bytes.length > (500 << 20)) {
+        setState(() => notice = 'Video must be 500 MB or smaller.');
         return;
       }
       setState(() {
@@ -466,6 +587,7 @@ class _ChatScreenState extends State<ChatScreen> {
         filename: file.name.isEmpty ? 'video.mp4' : file.name,
         caption: compose.text.trim(),
         replyToId: replyingTo?.id,
+        kind: 'video',
       );
       if (!mounted) return;
       _mediaCache[created.id] = bytes;
@@ -695,6 +817,13 @@ class _ChatScreenState extends State<ChatScreen> {
             fontStyle: FontStyle.italic,
           ),
         ),
+      );
+    } else if (message.messageType == 'audio' && message.mediaUrl.isNotEmpty) {
+      _ensureMediaLoaded(message.id);
+      bubble = VoiceMessageBubble(
+        messageId: message.id,
+        bytes: _mediaCache[message.id],
+        isMine: isMine,
       );
     } else if (message.messageType == 'video' && message.mediaUrl.isNotEmpty) {
       _ensureMediaLoaded(message.id);
@@ -1324,9 +1453,114 @@ class _ChatScreenState extends State<ChatScreen> {
                     ],
                   ),
                 ),
+                GestureDetector(
+                  key: const ValueKey('dm-search-toggle'),
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => setState(() {
+                    searchOpen = !searchOpen;
+                    if (!searchOpen) {
+                      searchController.clear();
+                      searchResults = [];
+                    }
+                  }),
+                  child: Container(
+                    width: 34,
+                    height: 34,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: searchOpen
+                          ? ZinoPalette.coral.withValues(alpha: 0.14)
+                          : palette.surfaceSubtle,
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: searchOpen
+                            ? ZinoPalette.coral
+                            : palette.border,
+                      ),
+                    ),
+                    child: Icon(
+                      searchOpen ? LucideIcons.x : LucideIcons.search,
+                      size: 16,
+                      color: searchOpen ? ZinoPalette.coral : palette.text,
+                    ),
+                  ),
+                ),
               ],
             ),
           ),
+          if (searchOpen)
+            Container(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+              decoration: BoxDecoration(
+                color: palette.surface,
+                border: Border(bottom: BorderSide(color: palette.border)),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  CupertinoSearchTextField(
+                    key: const ValueKey('dm-search-input'),
+                    controller: searchController,
+                    placeholder: 'Search in chat…',
+                    onChanged: _runSearch,
+                    onSubmitted: _runSearch,
+                  ),
+                  if (searching)
+                    const Padding(
+                      padding: EdgeInsets.only(top: 8),
+                      child: CupertinoActivityIndicator(radius: 8),
+                    )
+                  else if (searchResults.isNotEmpty)
+                    Container(
+                      constraints: const BoxConstraints(maxHeight: 160),
+                      margin: const EdgeInsets.only(top: 6),
+                      child: ListView.separated(
+                        shrinkWrap: true,
+                        itemCount: searchResults.length,
+                        separatorBuilder: (_, __) =>
+                            Container(height: 0.6, color: palette.border),
+                        itemBuilder: (ctx, i) {
+                          final m = searchResults[i];
+                          return GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: () {
+                              setState(() => searchOpen = false);
+                              _jumpToMessage(m.id);
+                            },
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 4, vertical: 8),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      m.body,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 13,
+                                        color: palette.text,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Text(
+                                    relativeTime(m.createdAt),
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      color: palette.textMuted,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                ],
+              ),
+            ),
           if (notice.isNotEmpty && !(loadFailed && messages.isEmpty))
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
@@ -1354,9 +1588,7 @@ class _ChatScreenState extends State<ChatScreen> {
               12,
               8,
               12,
-              10 +
-                  MediaQuery.of(context).padding.bottom +
-                  MediaQuery.of(context).viewInsets.bottom,
+              10 + MediaQuery.of(context).padding.bottom,
             ),
             decoration: BoxDecoration(
               color: palette.surface,
@@ -1470,6 +1702,53 @@ class _ChatScreenState extends State<ChatScreen> {
                       ),
                     ),
                     const SizedBox(width: 8),
+                    if (recording)
+                      Container(
+                        margin: const EdgeInsets.only(right: 6),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 8, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: ZinoPalette.coral.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          '${recordSeconds ~/ 60}:${(recordSeconds % 60).toString().padLeft(2, '0')}',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: ZinoPalette.coral,
+                          ),
+                        ),
+                      ),
+                    GestureDetector(
+                      key: const ValueKey('record-voice'),
+                      behavior: HitTestBehavior.opaque,
+                      onTap: sending ? null : _toggleRecording,
+                      child: Container(
+                        width: 36,
+                        height: 36,
+                        margin: const EdgeInsets.only(right: 6),
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: recording
+                              ? ZinoPalette.coral
+                              : palette.surfaceSubtle,
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: recording
+                                ? ZinoPalette.coral
+                                : palette.border,
+                          ),
+                        ),
+                        child: Icon(
+                          recording ? LucideIcons.square : LucideIcons.mic,
+                          size: 16,
+                          color: recording
+                              ? CupertinoColors.white
+                              : palette.text,
+                        ),
+                      ),
+                    ),
                     GestureDetector(
                       key: const ValueKey('send-message'),
                       behavior: HitTestBehavior.opaque,

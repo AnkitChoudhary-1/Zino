@@ -2,6 +2,7 @@ import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import '../../core/auth_api.dart';
 import '../../core/social_api.dart';
+import 'hashtag_posts_screen.dart';
 import 'mention_suggestions.dart';
 import 'rich_text.dart';
 import 'time_format.dart';
@@ -54,6 +55,7 @@ class _CommentsScreenState extends State<CommentsScreen> {
   late final ScrollController scroll =
       widget.sheetScrollController ?? ScrollController();
   List<CommentItem> comments = [];
+  CommentItem? replyingTo;
   String? nextCursor;
   bool loading = true, loadingMore = false, sending = false;
   late int count;
@@ -208,10 +210,15 @@ class _CommentsScreenState extends State<CommentsScreen> {
       notice = '';
     });
     try {
-      final created = await widget.api.addComment(widget.post.id, body);
+      final created = await widget.api.addComment(
+        widget.post.id,
+        body,
+        parentId: replyingTo?.id,
+      );
       if (!mounted) return;
       setState(() {
         comments = [...comments, created];
+        replyingTo = null;
         count += 1;
         compose.clear();
       });
@@ -276,12 +283,8 @@ class _CommentsScreenState extends State<CommentsScreen> {
 
     return CupertinoPageScaffold(
       backgroundColor: palette.surface,
-      child: Padding(
-        padding: EdgeInsets.only(
-          bottom: MediaQuery.of(context).viewInsets.bottom,
-        ),
-        child: Column(
-          children: [
+      child: Column(
+        children: [
             Container(
               padding:
                   EdgeInsets.fromLTRB(18, topPad + (isSheet ? 10 : 12), 16, 12),
@@ -403,16 +406,18 @@ class _CommentsScreenState extends State<CommentsScreen> {
                               );
                             }
                             final comment = comments[index];
+                            final isReply = comment.parentId.isNotEmpty;
                             final isAuthor = comment.authorUsername ==
                                 widget.post.authorUsername;
                             return Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 8),
+                              padding: EdgeInsets.fromLTRB(
+                                  isReply ? 34 : 0, 8, 0, 8),
                               child: Row(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   UserAvatar(
                                     username: comment.authorUsername,
-                                    radius: 17,
+                                    radius: isReply ? 13 : 17,
                                   ),
                                   const SizedBox(width: 10),
                                   Expanded(
@@ -484,6 +489,38 @@ class _CommentsScreenState extends State<CommentsScreen> {
                                               api: widget.api,
                                               onSessionExpired:
                                                   widget.onSessionExpired,
+                                              onHashtagTap: (tag) =>
+                                                  HashtagPostsScreen.show(
+                                                context,
+                                                api: widget.api,
+                                                tag: tag,
+                                                onSessionExpired:
+                                                    widget.onSessionExpired,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                        const SizedBox(height: 4),
+                                        GestureDetector(
+                                          behavior: HitTestBehavior.opaque,
+                                          onTap: () {
+                                            setState(
+                                                () => replyingTo = comment);
+                                            if (compose.text.isEmpty) {
+                                              compose.text =
+                                                  '@${comment.authorUsername} ';
+                                              compose.selection =
+                                                  TextSelection.collapsed(
+                                                      offset:
+                                                          compose.text.length);
+                                            }
+                                          },
+                                          child: Text(
+                                            'Reply',
+                                            style: TextStyle(
+                                              fontSize: 11.5,
+                                              fontWeight: FontWeight.w700,
+                                              color: palette.textMuted,
                                             ),
                                           ),
                                         ),
@@ -554,9 +591,54 @@ class _CommentsScreenState extends State<CommentsScreen> {
                 color: palette.surface,
                 border: Border(top: BorderSide(color: palette.border)),
               ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
+              child: widget.post.commentsDisabled && !widget.post.authorIsMe
+                  ? Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      child: Center(
+                        child: Text(
+                          'Comments are turned off for this post.',
+                          style: TextStyle(
+                            color: palette.textMuted,
+                            fontSize: 13.5,
+                          ),
+                        ),
+                      ),
+                    )
+                  : Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                  if (replyingTo != null)
+                    Container(
+                      margin: const EdgeInsets.only(bottom: 8),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: palette.surfaceSubtle,
+                        borderRadius: BorderRadius.circular(10),
+                        border: const Border(
+                          left: BorderSide(color: ZinoPalette.coral, width: 3),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              'Replying to @${replyingTo!.authorUsername}',
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                                color: ZinoPalette.coral,
+                              ),
+                            ),
+                          ),
+                          GestureDetector(
+                            onTap: () => setState(() => replyingTo = null),
+                            child: Icon(LucideIcons.x,
+                                size: 15, color: palette.textMuted),
+                          ),
+                        ],
+                      ),
+                    ),
                   SizedBox(
                     height: 30,
                     child: ListView.separated(
@@ -651,7 +733,6 @@ class _CommentsScreenState extends State<CommentsScreen> {
             ),
           ],
         ),
-      ),
     );
   }
 }

@@ -135,6 +135,8 @@ func (s *server) updateMe(w http.ResponseWriter, r *http.Request) {
 		Bio              *string `json:"bio"`
 		IsPrivate        *bool   `json:"is_private"`
 		ShowActiveStatus *bool   `json:"show_active_status"`
+		BirthDate        *string `json:"birth_date"`
+		Onboarded        *bool   `json:"onboarded"`
 	}
 	if !decodeJSONBody(w, r, &input) {
 		return
@@ -147,6 +149,8 @@ func (s *server) updateMe(w http.ResponseWriter, r *http.Request) {
 		Bio:              input.Bio,
 		IsPrivate:        input.IsPrivate,
 		ShowActiveStatus: input.ShowActiveStatus,
+		BirthDate:        input.BirthDate,
+		Onboarded:        input.Onboarded,
 	})
 	if err != nil {
 		s.writeSocialError(w, err)
@@ -246,7 +250,12 @@ func (s *server) explore(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := contextTimeout(r)
 	defer cancel()
-	page, err := s.social.Explore(ctx, userID, cursor, limit)
+	var page social.PostPage
+	if tag := strings.TrimSpace(r.URL.Query().Get("tag")); tag != "" {
+		page, err = s.social.ExploreByTag(ctx, userID, tag, cursor, limit)
+	} else {
+		page, err = s.social.Explore(ctx, userID, cursor, limit)
+	}
 	if err != nil {
 		s.writeSocialError(w, err)
 		return
@@ -291,8 +300,11 @@ func (s *server) createPost(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnsupportedMediaType, "multipart_required")
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, int64(social.MaxImageBytes*social.MaxPostImages)+(512<<10))
-	if err := r.ParseMultipartForm(2 << 20); err != nil {
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Now().Add(15 * time.Minute))
+	_ = rc.SetWriteDeadline(time.Now().Add(15 * time.Minute))
+	r.Body = http.MaxBytesReader(w, r.Body, int64(social.MaxVideoBytes)+(2<<20))
+	if err := r.ParseMultipartForm(4 << 20); err != nil {
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {
 			writeError(w, http.StatusRequestEntityTooLarge, "image_too_large")
@@ -305,6 +317,9 @@ func (s *server) createPost(w http.ResponseWriter, r *http.Request) {
 		defer r.MultipartForm.RemoveAll()
 	}
 	headers := r.MultipartForm.File["images"]
+	if len(headers) == 0 {
+		headers = r.MultipartForm.File["media"]
+	}
 	if len(headers) == 0 {
 		headers = r.MultipartForm.File["image"]
 	}
@@ -323,21 +338,41 @@ func (s *server) createPost(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "invalid_request")
 			return
 		}
-		data, err := io.ReadAll(io.LimitReader(file, social.MaxImageBytes+1))
+		data, err := io.ReadAll(io.LimitReader(file, social.MaxVideoBytes+1))
 		_ = file.Close()
 		if err != nil {
 			writeError(w, http.StatusBadRequest, "invalid_request")
 			return
 		}
-		if len(data) > social.MaxImageBytes {
+		if len(data) > social.MaxVideoBytes {
 			writeError(w, http.StatusRequestEntityTooLarge, "image_too_large")
 			return
 		}
 		images = append(images, data)
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	var publishedAt *time.Time
+	if rawPub := strings.TrimSpace(r.FormValue("published_at")); rawPub != "" {
+		if t, perr := time.Parse(time.RFC3339, rawPub); perr == nil {
+			publishedAt = &t
+		}
+	}
+	var altTexts []string
+	if rawAlts := strings.TrimSpace(r.FormValue("alt_texts")); rawAlts != "" {
+		_ = json.Unmarshal([]byte(rawAlts), &altTexts)
+	}
+	controls := social.PostControls{
+		CommentsDisabled: r.FormValue("comments_disabled") == "true" || r.FormValue("comments_disabled") == "1",
+		HideLikeCount:    r.FormValue("hide_like_count") == "true" || r.FormValue("hide_like_count") == "1",
+		SharingDisabled:  r.FormValue("sharing_disabled") == "true" || r.FormValue("sharing_disabled") == "1",
+		Visibility:       strings.TrimSpace(r.FormValue("visibility")),
+		Location:         strings.TrimSpace(r.FormValue("location")),
+		AspectMode:       strings.TrimSpace(r.FormValue("aspect_mode")),
+		PublishedAt:      publishedAt,
+		AltTexts:         altTexts,
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
 	defer cancel()
-	post, err := s.social.CreatePostWithImages(ctx, userID, r.FormValue("caption"), images)
+	post, err := s.social.CreatePostWithImages(ctx, userID, r.FormValue("caption"), images, controls)
 	if err != nil {
 		s.writeSocialError(w, err)
 		return
@@ -425,14 +460,15 @@ func (s *server) createComment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var input struct {
-		Body string `json:"body"`
+		Body     string `json:"body"`
+		ParentID string `json:"parent_id"`
 	}
 	if !decodeJSONBody(w, r, &input) {
 		return
 	}
 	ctx, cancel := contextTimeout(r)
 	defer cancel()
-	comment, err := s.social.CreateComment(ctx, userID, r.PathValue("id"), input.Body)
+	comment, err := s.social.CreateCommentReply(ctx, userID, r.PathValue("id"), input.Body, input.ParentID)
 	if err != nil {
 		s.writeSocialError(w, err)
 		return

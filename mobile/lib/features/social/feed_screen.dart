@@ -4,8 +4,11 @@ import '../../core/auth_api.dart';
 import '../../core/social_api.dart';
 import 'comments_screen.dart';
 import 'create_post_screen.dart';
+import 'create_story_screen.dart';
 import 'post_card.dart';
 import 'profile_screen.dart';
+import 'story_tray.dart';
+import 'story_viewer_screen.dart';
 import 'zino_colors.dart';
 
 class FeedScreen extends StatefulWidget {
@@ -30,6 +33,7 @@ class _FeedScreenState extends State<FeedScreen> {
   final scroll = ScrollController();
   int _loadVersion = 0;
   List<PostItem> posts = [];
+  List<StoryGroup> storyGroups = [];
   String? nextCursor;
   bool loading = true, loadingMore = false;
   String notice = '';
@@ -107,6 +111,7 @@ class _FeedScreenState extends State<FeedScreen> {
         nextCursor = page.nextCursor;
         loading = false;
       });
+      _loadStories();
       _maybeLoadMore();
     } on SessionExpired {
       if (mounted && version == _loadVersion) widget.onSessionExpired();
@@ -132,6 +137,50 @@ class _FeedScreenState extends State<FeedScreen> {
         });
       }
     }
+  }
+
+  Future<void> _loadStories() async {
+    try {
+      final groups = await widget.api.storyTray();
+      if (mounted) setState(() => storyGroups = groups);
+    } on SessionExpired {
+      // Handled by main feed load.
+    } catch (_) {
+      // Best-effort so feed still loads smoothly.
+    }
+  }
+
+  Future<void> _openCreateStory() async {
+    await Navigator.of(context, rootNavigator: true).push(
+      CupertinoPageRoute(
+        fullscreenDialog: true,
+        builder: (ctx) => CreateStoryScreen(
+          api: widget.api,
+          onCreated: () {
+            Navigator.of(ctx).pop();
+            _loadStories();
+          },
+          onSessionExpired: widget.onSessionExpired,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openStoryGroup(int index) async {
+    if (index < 0 || index >= storyGroups.length) return;
+    await Navigator.of(context, rootNavigator: true).push(
+      CupertinoPageRoute(
+        fullscreenDialog: true,
+        builder: (_) => StoryViewerScreen(
+          api: widget.api,
+          groups: storyGroups,
+          initialGroupIndex: index,
+          onSessionExpired: widget.onSessionExpired,
+          onChanged: _loadStories,
+        ),
+      ),
+    );
+    _loadStories();
   }
 
   Future<void> _loadMore() async {
@@ -447,6 +496,13 @@ class _FeedScreenState extends State<FeedScreen> {
               slivers: [
                 CupertinoSliverRefreshControl(
                   onRefresh: () => _load(clear: true),
+                ),
+                SliverToBoxAdapter(
+                  child: StoryTray(
+                    groups: storyGroups,
+                    onTapAdd: _openCreateStory,
+                    onTapGroup: _openStoryGroup,
+                  ),
                 ),
                 if (notice.isNotEmpty)
                   SliverToBoxAdapter(

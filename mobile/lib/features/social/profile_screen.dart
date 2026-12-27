@@ -9,8 +9,10 @@ import 'post_detail_screen.dart';
 import 'post_image.dart';
 import 'people_screen.dart';
 import 'follow_list_screen.dart';
+import 'notification_prefs_screen.dart';
 import 'sessions_screen.dart';
 import 'user_avatar.dart';
+import 'verified_badge.dart';
 import 'zino_colors.dart';
 
 class ProfileScreen extends StatefulWidget {
@@ -538,16 +540,27 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                   ],
                                 ),
                                 const SizedBox(height: 12),
-                                Text(
-                                  current.displayName.isEmpty
-                                      ? '@${current.username}'
-                                      : current.displayName,
-                                  style: TextStyle(
-                                    fontSize: 17,
-                                    fontWeight: FontWeight.w800,
-                                    letterSpacing: -0.3,
-                                    color: palette.text,
-                                  ),
+                                Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Flexible(
+                                      child: Text(
+                                        current.displayName.isEmpty
+                                            ? '@${current.username}'
+                                            : current.displayName,
+                                        style: TextStyle(
+                                          fontSize: 17,
+                                          fontWeight: FontWeight.w800,
+                                          letterSpacing: -0.3,
+                                          color: palette.text,
+                                        ),
+                                      ),
+                                    ),
+                                    if (current.isVerified) ...[
+                                      const SizedBox(width: 6),
+                                      const VerifiedBadge(size: 16),
+                                    ],
+                                  ],
                                 ),
                                 if (current.displayName.isNotEmpty)
                                   Text(
@@ -1403,6 +1416,46 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
                                 setState(() => showActiveStatus = value),
                       ),
                     ],
+                  ),
+                ),
+                const SizedBox(height: 10),
+                GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => Navigator.of(context).push(
+                    CupertinoPageRoute(
+                      builder: (_) => NotificationPrefsScreen(
+                        api: widget.api,
+                        onSessionExpired: widget.onSessionExpired,
+                      ),
+                    ),
+                  ),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 14, vertical: 14),
+                    decoration: BoxDecoration(
+                      color: palette.surface,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: palette.border),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(LucideIcons.bell,
+                            size: 18, color: ZinoPalette.coral),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            'Notification preferences',
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w700,
+                              color: palette.text,
+                            ),
+                          ),
+                        ),
+                        Icon(LucideIcons.chevron_right,
+                            size: 17, color: palette.textMuted),
+                      ],
+                    ),
                   ),
                 ),
               ],

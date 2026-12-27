@@ -4,9 +4,13 @@ import '../../core/social_api.dart';
 import 'image_viewer_screen.dart';
 import 'people_screen.dart';
 import 'post_action_sheet.dart';
+import 'hashtag_posts_screen.dart';
+import 'inline_video_player.dart';
 import 'post_image.dart';
 import 'rich_text.dart';
 import 'share_sheet.dart';
+import 'verified_badge.dart';
+import 'video_viewer_screen.dart';
 import 'time_format.dart';
 import 'user_avatar.dart';
 import 'zino_colors.dart';
@@ -215,20 +219,16 @@ class _PostCardState extends State<PostCard> with TickerProviderStateMixin {
         !post.authorIsMe &&
         !post.authorIsFollowing;
 
-    final naturalRatio = post.naturalAspectRatio;
+    final isWide = MediaQuery.sizeOf(context).width >= 720;
+    final naturalRatio = post.effectiveAspectRatio;
     final hasCarousel = post.media.length > 1;
     final isSingleGif = post.media.length == 1 && post.media.first.isGif;
+    final isSingleVideo = post.media.length == 1 && post.media.first.isVideo;
     final carouselAspect = naturalRatio ?? 1.0;
+    final useCover = post.aspectMode != 'original';
+    final primaryAlt = post.media.isNotEmpty ? post.media.first.altText : '';
 
-    final image = GestureDetector(
-      key: ValueKey('open-post-${post.id}'),
-      behavior: HitTestBehavior.opaque,
-      onTap: (widget.allowFullScreenImage || widget.onOpenPost != null)
-          ? _handleImageTap
-          : null,
-      onDoubleTapDown: _handleDoubleTapDown,
-      onDoubleTap: _handleDoubleTap,
-      child: hasCarousel
+    final mediaContent = hasCarousel
           ? Column(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -316,17 +316,40 @@ class _PostCardState extends State<PostCard> with TickerProviderStateMixin {
                 ),
               ],
             )
+          : isSingleVideo
+              ? KeyedSubtree(
+                  key: _imageKey,
+                  child: InlineVideoPlayer(
+                    api: widget.api,
+                    postId: post.id,
+                    mediaIndex: 0,
+                    onTapFullscreen: () async {
+                      final bytes =
+                          await widget.api.postMediaBytes(post.id, 0);
+                      if (!context.mounted) return;
+                      await VideoViewerScreen.show(
+                        context,
+                        bytes: bytes,
+                        messageId: 'post_${post.id}',
+                        caption: post.caption,
+                      );
+                    },
+                  ),
+                )
           : Stack(
               children: [
                 naturalRatio != null
                     ? AspectRatio(
                         key: _imageKey,
                         aspectRatio: naturalRatio,
-                        child: PostImage(
-                          api: widget.api,
-                          postId: post.id,
-                          width: double.infinity,
-                          fit: BoxFit.contain,
+                        child: Semantics(
+                          label: primaryAlt.isNotEmpty ? primaryAlt : 'Post image',
+                          child: PostImage(
+                            api: widget.api,
+                            postId: post.id,
+                            width: double.infinity,
+                            fit: useCover ? BoxFit.cover : BoxFit.contain,
+                          ),
                         ),
                       )
                     : KeyedSubtree(
@@ -360,7 +383,25 @@ class _PostCardState extends State<PostCard> with TickerProviderStateMixin {
                     ),
                   ),
               ],
-            ),
+            );
+
+    final image = GestureDetector(
+      key: ValueKey('open-post-${post.id}'),
+      behavior: HitTestBehavior.opaque,
+      onTap: (widget.allowFullScreenImage || widget.onOpenPost != null)
+          ? _handleImageTap
+          : null,
+      onDoubleTapDown: _handleDoubleTapDown,
+      onDoubleTap: _handleDoubleTap,
+      child: isWide
+          ? ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 560),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(12),
+                child: mediaContent,
+              ),
+            )
+          : mediaContent,
     );
 
     final pulseCurve = CurvedAnimation(
@@ -421,6 +462,10 @@ class _PostCardState extends State<PostCard> with TickerProviderStateMixin {
                                       ),
                                     ),
                                   ),
+                                  if (post.authorIsVerified) ...[
+                                    const SizedBox(width: 4),
+                                    const VerifiedBadge(size: 14),
+                                  ],
                                   if (showFollow) ...[
                                     const SizedBox(width: 6),
                                     Text(
@@ -454,9 +499,14 @@ class _PostCardState extends State<PostCard> with TickerProviderStateMixin {
                                   ],
                                 ],
                               ),
-                              if (post.authorDisplayName.isNotEmpty)
+                              if (post.authorDisplayName.isNotEmpty ||
+                                  post.location.isNotEmpty)
                                 Text(
-                                  '@${post.authorUsername}',
+                                  [
+                                    if (post.authorDisplayName.isNotEmpty)
+                                      '@${post.authorUsername}',
+                                    if (post.location.isNotEmpty) post.location,
+                                  ].join(' · '),
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(fontSize: 12, color: muted),
@@ -469,6 +519,24 @@ class _PostCardState extends State<PostCard> with TickerProviderStateMixin {
                   ),
                 ),
                 const SizedBox(width: 8),
+                if (post.isScheduled && post.authorIsMe)
+                  Container(
+                    margin: const EdgeInsets.only(right: 6),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: ZinoPalette.coral.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: const Text(
+                      'Scheduled',
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w700,
+                        color: ZinoPalette.coral,
+                      ),
+                    ),
+                  ),
                 Text(
                   relativeTime(post.createdAt),
                   style: TextStyle(fontSize: 12, color: muted),
@@ -523,44 +591,52 @@ class _PostCardState extends State<PostCard> with TickerProviderStateMixin {
                     ),
                   ),
                 ),
-                Semantics(
-                  button: true,
-                  label: 'View likes',
-                  child: GestureDetector(
-                    key: ValueKey('like-count-${post.id}'),
-                    behavior: HitTestBehavior.opaque,
-                    onTap: _openLikesSheet,
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(2, 6, 10, 2),
-                      child: Text(
-                        '${post.likeCount}',
-                        style: TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w600,
-                          color: post.liked ? red : label,
+                if (!post.hideLikeCount || post.authorIsMe)
+                  Semantics(
+                    button: true,
+                    label: 'View likes',
+                    child: GestureDetector(
+                      key: ValueKey('like-count-${post.id}'),
+                      behavior: HitTestBehavior.opaque,
+                      onTap: _openLikesSheet,
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(2, 6, 10, 2),
+                        child: Text(
+                          '${post.likeCount}',
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                            color: post.liked ? red : label,
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                ),
+                  )
+                else
+                  const SizedBox(width: 8),
                 _PostAction(
                   key: ValueKey('comments-${post.id}'),
                   iconWidget: Icon(LucideIcons.message_circle,
                       size: 21, color: label),
                   color: label,
-                  label: '${post.commentCount}',
+                  label: post.commentsDisabled && !post.authorIsMe
+                      ? ''
+                      : '${post.commentCount}',
                   semanticsLabel: 'Comments',
                   onTap: () => widget.onOpenComments(post),
                 ),
-                const SizedBox(width: 2),
-                _PostAction(
-                  key: ValueKey('share-${post.id}'),
-                  iconWidget: Icon(LucideIcons.share, size: 20, color: label),
-                  color: label,
-                  label: post.shareCount > 0 ? '${post.shareCount}' : '',
-                  semanticsLabel: 'Share post',
-                  onTap: _openShareSheet,
-                ),
+                if (!post.sharingDisabled || post.authorIsMe) ...[
+                  const SizedBox(width: 2),
+                  _PostAction(
+                    key: ValueKey('share-${post.id}'),
+                    iconWidget:
+                        Icon(LucideIcons.share, size: 20, color: label),
+                    color: label,
+                    label: post.shareCount > 0 ? '${post.shareCount}' : '',
+                    semanticsLabel: 'Share post',
+                    onTap: _openShareSheet,
+                  ),
+                ],
                 const Spacer(),
                 if (widget.onToggleBookmark != null)
                   _PostAction(
@@ -636,6 +712,12 @@ class _PostCardState extends State<PostCard> with TickerProviderStateMixin {
                       baseStyle: TextStyle(color: label),
                       api: widget.api,
                       onSessionExpired: widget.onSessionExpired,
+                      onHashtagTap: (tag) => HashtagPostsScreen.show(
+                        context,
+                        api: widget.api,
+                        tag: tag,
+                        onSessionExpired: widget.onSessionExpired,
+                      ),
                     ),
                   ],
                 ),

@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"social-app/backend/internal/push"
@@ -37,6 +38,9 @@ func (s *server) notifyPeerMessage(ctx context.Context, conversationID, messageI
 	peer := high
 	if senderID == high {
 		peer = low
+	}
+	if !s.social.AllowsNotification(ctx, peer, "dm") {
+		return
 	}
 	title := "New message"
 	if username := s.social.UsernameByID(ctx, senderID); username != "" {
@@ -217,14 +221,17 @@ func (s *server) sendMediaMessage(w http.ResponseWriter, r *http.Request) {
 	if !s.allowBucket(w, r, "message-send", user, 120, 15*time.Minute) {
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, int64(social.MaxVideoBytes)+(1<<20))
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Now().Add(15 * time.Minute))
+	_ = rc.SetWriteDeadline(time.Now().Add(15 * time.Minute))
+	r.Body = http.MaxBytesReader(w, r.Body, int64(social.MaxVideoBytes)+(2<<20))
 	if err := r.ParseMultipartForm(4 << 20); err != nil {
 		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid_media"})
 		return
 	}
-	file, _, err := r.FormFile("media")
+	file, fh, err := r.FormFile("media")
 	if err != nil {
-		file, _, err = r.FormFile("image")
+		file, fh, err = r.FormFile("image")
 	}
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid_media"})
@@ -236,24 +243,36 @@ func (s *server) sendMediaMessage(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid_media"})
 		return
 	}
+	kind := strings.ToLower(strings.TrimSpace(r.FormValue("kind")))
+	if kind == "" && fh != nil {
+		lower := strings.ToLower(fh.Filename)
+		if strings.HasSuffix(lower, ".m4a") || strings.HasSuffix(lower, ".aac") || strings.HasSuffix(lower, ".mp3") || strings.HasSuffix(lower, ".ogg") || strings.HasSuffix(lower, ".wav") {
+			kind = "audio"
+		}
+	}
 	caption := r.FormValue("caption")
 	replyToID := r.FormValue("reply_to_id")
 	ctx, cancel := contextTimeout(r)
 	defer cancel()
-	message, err := s.social.SendMediaMessage(ctx, user, r.PathValue("id"), caption, replyToID, data)
+	message, err := s.social.SendMediaMessage(ctx, user, r.PathValue("id"), caption, replyToID, data, kind)
 	if err != nil {
 		s.writeSocialError(w, err)
 		return
 	}
 	s.broadcastConversation(ctx, message.ConversationID, "message.new", message.ID, user)
 	preview := "Sent a photo"
-	if message.MessageType == "video" {
+	switch message.MessageType {
+	case "audio":
+		preview = "Sent a voice message"
+	case "video":
 		preview = "Sent a video"
 		if message.Body != "" {
 			preview = "Video: " + message.Body
 		}
-	} else if message.Body != "" {
-		preview = "Photo: " + message.Body
+	default:
+		if message.Body != "" {
+			preview = "Photo: " + message.Body
+		}
 	}
 	s.notifyPeerMessage(ctx, message.ConversationID, message.ID, user, "new", preview)
 	writeJSON(w, http.StatusCreated, message)

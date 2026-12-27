@@ -123,6 +123,13 @@ func main() {
 	mux.HandleFunc("POST /v1/auth/verify-email", s.verifyEmail)
 	mux.HandleFunc("GET /v1/me", s.me)
 	mux.HandleFunc("PATCH /v1/me", s.updateMe)
+	mux.HandleFunc("GET /v1/me/notification-prefs", s.getNotificationPrefs)
+	mux.HandleFunc("PATCH /v1/me/notification-prefs", s.updateNotificationPrefs)
+	mux.HandleFunc("GET /admin", s.adminDashboardPage)
+	mux.HandleFunc("GET /v1/admin/overview", s.adminOverview)
+	mux.HandleFunc("GET /v1/admin/users", s.adminUsers)
+	mux.HandleFunc("POST /v1/admin/users/{id}/verify", s.adminVerifyUser)
+	mux.HandleFunc("GET /v1/admin/activity", s.adminActivity)
 	mux.HandleFunc("PUT /v1/me/avatar", s.uploadAvatar)
 	mux.HandleFunc("DELETE /v1/me/avatar", s.deleteAvatar)
 	mux.HandleFunc("GET /v1/feed", s.feed)
@@ -172,6 +179,7 @@ func main() {
 	mux.HandleFunc("POST /v1/conversations", s.createConversation)
 	mux.HandleFunc("GET /v1/conversations/{id}", s.conversation)
 	mux.HandleFunc("GET /v1/conversations/{id}/messages", s.messages)
+	mux.HandleFunc("GET /v1/conversations/{id}/search", s.searchConversationMessages)
 	mux.HandleFunc("POST /v1/conversations/{id}/messages", s.sendMessage)
 	mux.HandleFunc("POST /v1/conversations/{id}/media", s.sendMediaMessage)
 	mux.HandleFunc("POST /v1/conversations/{id}/read", s.markConversationRead)
@@ -182,6 +190,30 @@ func main() {
 	mux.HandleFunc("POST /v1/messages/{id}/forward", s.forwardMessage)
 	mux.HandleFunc("PUT /v1/messages/{id}/reaction", s.setMessageReaction)
 	mux.HandleFunc("DELETE /v1/messages/{id}/reaction", s.removeMessageReaction)
+	mux.HandleFunc("POST /v1/stories", s.createStory)
+	mux.HandleFunc("GET /v1/stories/tray", s.storyTray)
+	mux.HandleFunc("GET /v1/users/{id}/stories", s.userStories)
+	mux.HandleFunc("GET /v1/stories/{id}/media", s.storyMedia)
+	mux.HandleFunc("POST /v1/stories/{id}/view", s.markStoryViewed)
+	mux.HandleFunc("POST /v1/stories/{id}/react", s.reactToStory)
+	mux.HandleFunc("DELETE /v1/stories/{id}/react", s.removeStoryReaction)
+	mux.HandleFunc("GET /v1/stories/{id}/viewers", s.storyViewers)
+	mux.HandleFunc("DELETE /v1/stories/{id}", s.deleteStory)
+	if s.social != nil {
+		go func() {
+			ticker := time.NewTicker(15 * time.Minute)
+			defer ticker.Stop()
+			for range ticker.C {
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+				if n, err := s.social.CleanupExpiredStories(ctx); err != nil {
+					logger.Error("story cleanup failed")
+				} else if n > 0 {
+					logger.Info("expired stories cleaned up", "count", n)
+				}
+				cancel()
+			}
+		}()
+	}
 	addr := os.Getenv("LISTEN_ADDR")
 	if addr == "" {
 		addr = ":8080"
@@ -240,8 +272,9 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := contextTimeout(r)
 	defer cancel()
+	accountKey := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(input.Email), "@"))
 	if !s.allowAuthBucket(ctx, "login-ip", s.clientIP(r), 20, 15*time.Minute) ||
-		!s.allowAuthBucket(ctx, "login-account", input.Email, 10, 15*time.Minute) {
+		!s.allowAuthBucket(ctx, "login-account", accountKey, 10, 15*time.Minute) {
 		writeError(w, http.StatusTooManyRequests, "try_again_later")
 		return
 	}

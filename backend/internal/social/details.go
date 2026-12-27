@@ -39,7 +39,8 @@ func (s *Service) Post(ctx context.Context, viewerID, postID string) (Post, erro
 		return Post{}, ErrNotFound
 	}
 	rows, err := s.DB.Query(ctx, `
- SELECT p.id,p.caption,p.image_key,p.image_width,p.image_height,p.created_at,p.user_id,pr.username,pr.display_name,pr.avatar_key,
+ SELECT p.id,p.caption,p.image_key,p.image_width,p.image_height,p.created_at,p.user_id,pr.username,pr.display_name,pr.avatar_key,pr.is_verified,
+ p.comments_disabled,p.hide_like_count,p.sharing_disabled,p.visibility,p.location,p.aspect_mode,p.published_at,
  EXISTS(SELECT 1 FROM follows f WHERE f.follower_id=$1 AND f.following_id=p.user_id),
  EXISTS(SELECT 1 FROM follow_requests fr WHERE fr.requester_id=$1 AND fr.recipient_id=p.user_id),
  (p.user_id=$1),
@@ -49,7 +50,9 @@ func (s *Service) Post(ctx context.Context, viewerID, postID string) (Post, erro
  EXISTS(SELECT 1 FROM post_likes l WHERE l.post_id=p.id AND l.user_id=$1),
  EXISTS(SELECT 1 FROM post_bookmarks b WHERE b.post_id=p.id AND b.user_id=$1)
  FROM posts p JOIN profiles pr ON pr.user_id=p.user_id
- WHERE p.id=$2 AND can_view_content($1,p.user_id)`, viewerID, postID)
+ WHERE p.id=$2 AND can_view_content($1,p.user_id)
+   AND (p.user_id=$1 OR p.published_at <= now())
+   AND (p.user_id=$1 OR p.visibility='default' OR (p.visibility='followers' AND EXISTS(SELECT 1 FROM follows f WHERE f.follower_id=$1 AND f.following_id=p.user_id)))`, viewerID, postID)
 	if err != nil {
 		return Post{}, err
 	}
@@ -66,18 +69,53 @@ func (s *Service) Post(ctx context.Context, viewerID, postID string) (Post, erro
 	}
 	post.ImageURL = postImagePath(post.ID)
 	post.Author.AvatarURL, err = s.avatarURL(avatarKey)
-	return post, err
+	posts := []Post{post}
+	s.attachPostMedia(ctx, posts)
+	return posts[0], err
 }
 
 func (s *Service) UpdateCaption(ctx context.Context, userID, postID, caption string) (Post, error) {
+	return s.UpdatePost(ctx, userID, postID, PostUpdate{Caption: &caption})
+}
+
+func (s *Service) UpdatePost(ctx context.Context, userID, postID string, update PostUpdate) (Post, error) {
 	if !validUUID(postID) {
 		return Post{}, ErrNotFound
 	}
-	caption, err := ValidateCaption(caption)
-	if err != nil {
-		return Post{}, err
+	var caption *string
+	if update.Caption != nil {
+		clean, err := ValidateCaption(*update.Caption)
+		if err != nil {
+			return Post{}, err
+		}
+		caption = &clean
 	}
-	tag, err := s.DB.Exec(ctx, `UPDATE posts SET caption=$3 WHERE id=$1 AND user_id=$2`, postID, userID, caption)
+	var visibility *string
+	if update.Visibility != nil {
+		v := *update.Visibility
+		if v != "default" && v != "followers" && v != "only_me" {
+			return Post{}, ErrInvalidCaption
+		}
+		visibility = &v
+	}
+	var location *string
+	if update.Location != nil {
+		loc := *update.Location
+		if len(loc) > 120 {
+			loc = loc[:120]
+		}
+		location = &loc
+	}
+	tag, err := s.DB.Exec(ctx, `
+UPDATE posts
+SET caption = COALESCE($3, caption),
+    comments_disabled = COALESCE($4, comments_disabled),
+    hide_like_count = COALESCE($5, hide_like_count),
+    sharing_disabled = COALESCE($6, sharing_disabled),
+    visibility = COALESCE($7, visibility),
+    location = COALESCE($8, location)
+WHERE id = $1 AND user_id = $2`,
+		postID, userID, caption, update.CommentsDisabled, update.HideLikeCount, update.SharingDisabled, visibility, location)
 	if err != nil {
 		return Post{}, err
 	}

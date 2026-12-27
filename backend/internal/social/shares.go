@@ -75,19 +75,22 @@ func (s *Service) SharePost(ctx context.Context, userID, postID, channel, recipi
 	}
 
 	var ownerID, authorUsername, authorDisplayName, caption string
-	var isPrivate bool
+	var isPrivate, sharingDisabled bool
 	err := s.DB.QueryRow(ctx, `
-SELECT p.user_id, pr.username, pr.display_name, p.caption, pr.is_private
+SELECT p.user_id, pr.username, pr.display_name, p.caption, pr.is_private, p.sharing_disabled
 FROM posts p
 JOIN profiles pr ON pr.user_id = p.user_id
 WHERE p.id = $1 AND can_view_content($2, p.user_id)`, postID, userID).Scan(
-		&ownerID, &authorUsername, &authorDisplayName, &caption, &isPrivate,
+		&ownerID, &authorUsername, &authorDisplayName, &caption, &isPrivate, &sharingDisabled,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ShareResult{}, ErrNotFound
 	}
 	if err != nil {
 		return ShareResult{}, err
+	}
+	if sharingDisabled && ownerID != userID {
+		return ShareResult{}, ErrNotFound
 	}
 
 	if channel == "external" {

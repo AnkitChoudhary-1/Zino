@@ -1,12 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
+
+	"social-app/backend/internal/social"
 )
 
 func (s *server) getPost(w http.ResponseWriter, r *http.Request) {
@@ -32,18 +35,31 @@ func (s *server) updateCaption(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var input struct {
-		Caption *string `json:"caption"`
+		Caption          *string `json:"caption"`
+		CommentsDisabled *bool   `json:"comments_disabled"`
+		HideLikeCount    *bool   `json:"hide_like_count"`
+		SharingDisabled  *bool   `json:"sharing_disabled"`
+		Visibility       *string `json:"visibility"`
+		Location         *string `json:"location"`
 	}
 	if !decodeJSONBody(w, r, &input) {
 		return
 	}
-	if input.Caption == nil {
+	if input.Caption == nil && input.CommentsDisabled == nil && input.HideLikeCount == nil &&
+		input.SharingDisabled == nil && input.Visibility == nil && input.Location == nil {
 		writeError(w, 400, "invalid_caption")
 		return
 	}
 	ctx, cancel := contextTimeout(r)
 	defer cancel()
-	post, err := s.social.UpdateCaption(ctx, user, r.PathValue("id"), *input.Caption)
+	post, err := s.social.UpdatePost(ctx, user, r.PathValue("id"), social.PostUpdate{
+		Caption:          input.Caption,
+		CommentsDisabled: input.CommentsDisabled,
+		HideLikeCount:    input.HideLikeCount,
+		SharingDisabled:  input.SharingDisabled,
+		Visibility:       input.Visibility,
+		Location:         input.Location,
+	})
 	if err != nil {
 		s.writeSocialError(w, err)
 		return
@@ -138,10 +154,17 @@ func (s *server) postImage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	contentType := "image/jpeg"
-	if strings.HasSuffix(key, ".png") {
+	switch {
+	case strings.HasSuffix(key, ".png"):
 		contentType = "image/png"
-	} else if strings.HasSuffix(key, ".gif") {
+	case strings.HasSuffix(key, ".gif"):
 		contentType = "image/gif"
+	case strings.HasSuffix(key, ".mp4"):
+		contentType = "video/mp4"
+	case strings.HasSuffix(key, ".webm"):
+		contentType = "video/webm"
+	case strings.HasSuffix(key, ".mov"):
+		contentType = "video/quicktime"
 	}
 	w.Header().Set("Content-Type", contentType)
 	if _, err = io.Copy(w, body); err != nil && r.Context().Err() == nil {
@@ -159,7 +182,9 @@ func (s *server) postMediaImage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	rc := http.NewResponseController(w)
+	_ = rc.SetWriteDeadline(time.Now().Add(15 * time.Minute))
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
 	defer cancel()
 	key, contentType, err := s.social.PostMediaKey(ctx, user, r.PathValue("id"), index)
 	if err != nil {
@@ -191,6 +216,18 @@ func (s *server) postMediaImage(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Accept-Ranges", "bytes")
+	if strings.HasPrefix(contentType, "video/") && r.Header.Get("Range") != "" {
+		// Support HTTP Range seeking/streaming for smooth Reels-style playback.
+		if rs, ok := body.(io.ReadSeeker); ok {
+			http.ServeContent(w, r, "", time.Time{}, rs)
+			return
+		}
+		if raw, err := io.ReadAll(io.LimitReader(body, social.MaxVideoBytes+1)); err == nil && int64(len(raw)) <= social.MaxVideoBytes {
+			http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(raw))
+			return
+		}
+	}
 	if _, err = io.Copy(w, body); err != nil && r.Context().Err() == nil {
 		s.logger.Error("post media response interrupted")
 	}

@@ -579,7 +579,7 @@ WHERE id = $1::uuid`, conversationID, createdAt); err != nil {
 	return s.getMessageForViewer(ctx, userID, messageID)
 }
 
-func (s *Service) SendMediaMessage(ctx context.Context, userID, conversationID, rawCaption, rawReply string, image []byte) (Message, error) {
+func (s *Service) SendMediaMessage(ctx context.Context, userID, conversationID, rawCaption, rawReply string, image []byte, kindHint ...string) (Message, error) {
 	if s.Media == nil {
 		return Message{}, ErrMediaNotConfigured
 	}
@@ -593,11 +593,35 @@ func (s *Service) SendMediaMessage(ctx context.Context, userID, conversationID, 
 	if err := s.requireConversation(ctx, userID, conversationID); err != nil {
 		return Message{}, err
 	}
+	hint := ""
+	if len(kindHint) > 0 {
+		hint = strings.ToLower(strings.TrimSpace(kindHint[0]))
+	}
 	var key, contentType, messageType string
 	var mediaData []byte
 	var width, height int
 	var err error
-	if ext, ct, verr := ValidateVideo(image); verr == nil {
+	if hint == "audio" {
+		ext, ct, aerr := ValidateAudioWithHint(image, true)
+		if aerr != nil {
+			return Message{}, aerr
+		}
+		messageType = "audio"
+		contentType = ct
+		mediaData = image
+		key, err = newObjectKey(ext)
+		if err != nil {
+			return Message{}, err
+		}
+	} else if ext, ct, aerr := ValidateAudio(image); aerr == nil {
+		messageType = "audio"
+		contentType = ct
+		mediaData = image
+		key, err = newObjectKey(ext)
+		if err != nil {
+			return Message{}, err
+		}
+	} else if ext, ct, verr := ValidateVideo(image); verr == nil {
 		messageType = "video"
 		contentType = ct
 		mediaData = image
@@ -727,6 +751,16 @@ WHERE m.id = $2::uuid AND m.deleted_at IS NULL AND m.media_key <> ''
 		contentType = "video/quicktime"
 	case strings.HasSuffix(key, ".gif"):
 		contentType = "image/gif"
+	case strings.HasSuffix(key, ".m4a"):
+		contentType = "audio/mp4"
+	case strings.HasSuffix(key, ".mp3"):
+		contentType = "audio/mpeg"
+	case strings.HasSuffix(key, ".ogg"):
+		contentType = "audio/ogg"
+	case strings.HasSuffix(key, ".wav"):
+		contentType = "audio/wav"
+	case strings.HasSuffix(key, ".flac"):
+		contentType = "audio/flac"
 	}
 	return data, contentType, nil
 }

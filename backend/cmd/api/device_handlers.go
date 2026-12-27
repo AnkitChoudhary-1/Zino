@@ -94,6 +94,9 @@ func (s *server) notifySocialEvent(ctx context.Context, targetID, actorID, kind,
 	if targetID == "" || targetID == actorID {
 		return
 	}
+	if !s.social.AllowsNotification(ctx, targetID, kind) {
+		return
+	}
 	if s.events != nil {
 		s.events.publish([]string{targetID}, realtimeEvent{
 			Type:     "notification.new",

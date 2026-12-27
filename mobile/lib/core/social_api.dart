@@ -28,8 +28,11 @@ class UserProfile {
       isMe,
       isPrivate,
       showActiveStatus,
+      isVerified,
+      onboarded,
       followRequested,
       canViewContent;
+  final String birthDate;
   final DateTime? createdAt;
 
   const UserProfile({
@@ -45,6 +48,9 @@ class UserProfile {
     this.isBlocked = false,
     this.isPrivate = false,
     this.showActiveStatus = true,
+    this.isVerified = false,
+    this.onboarded = true,
+    this.birthDate = '',
     this.followRequested = false,
     this.canViewContent = true,
     required this.isMe,
@@ -64,6 +70,9 @@ class UserProfile {
         isBlocked: json['is_blocked'] == true,
         isPrivate: json['is_private'] == true,
         showActiveStatus: json['show_active_status'] as bool? ?? true,
+        isVerified: json['is_verified'] == true,
+        onboarded: json['onboarded'] as bool? ?? true,
+        birthDate: json['birth_date'] as String? ?? '',
         followRequested: json['follow_requested'] == true,
         canViewContent: json['can_view_content'] as bool? ?? true,
         isMe: json['is_me'] == true,
@@ -106,30 +115,39 @@ class PostMediaItem {
   final int width;
   final int height;
   final String contentType;
+  final String altText;
 
   const PostMediaItem({
     required this.url,
     this.width = 0,
     this.height = 0,
     this.contentType = 'image/jpeg',
+    this.altText = '',
   });
 
   bool get isGif => contentType == 'image/gif';
+  bool get isVideo => contentType.startsWith('video/');
 
   factory PostMediaItem.fromJson(Map<String, dynamic> json) => PostMediaItem(
         url: json['url'] as String? ?? '',
         width: (json['width'] as num?)?.toInt() ?? 0,
         height: (json['height'] as num?)?.toInt() ?? 0,
         contentType: json['content_type'] as String? ?? 'image/jpeg',
+        altText: json['alt_text'] as String? ?? '',
       );
 }
 
 class PostItem {
-  final String id, caption, imageUrl;
+  final String id, caption, location, imageUrl, visibility, aspectMode;
+  final DateTime? publishedAt;
   final int imageWidth, imageHeight;
   final List<PostMediaItem> media;
+  final bool commentsDisabled, hideLikeCount, sharingDisabled;
   final String authorUserId, authorUsername, authorDisplayName, authorAvatarUrl;
-  final bool authorIsFollowing, authorFollowRequested, authorIsMe;
+  final bool authorIsFollowing,
+      authorFollowRequested,
+      authorIsMe,
+      authorIsVerified;
   final DateTime? createdAt;
   final int likeCount, commentCount, shareCount;
   final bool liked, bookmarked;
@@ -137,10 +155,17 @@ class PostItem {
   const PostItem({
     required this.id,
     required this.caption,
+    this.location = '',
     required this.imageUrl,
+    this.visibility = 'default',
+    this.aspectMode = 'original',
+    this.publishedAt,
     this.imageWidth = 0,
     this.imageHeight = 0,
     this.media = const [],
+    this.commentsDisabled = false,
+    this.hideLikeCount = false,
+    this.sharingDisabled = false,
     required this.authorUserId,
     required this.authorUsername,
     required this.authorDisplayName,
@@ -148,6 +173,7 @@ class PostItem {
     this.authorIsFollowing = false,
     this.authorFollowRequested = false,
     this.authorIsMe = false,
+    this.authorIsVerified = false,
     this.createdAt,
     this.likeCount = 0,
     this.commentCount = 0,
@@ -155,6 +181,23 @@ class PostItem {
     this.liked = false,
     this.bookmarked = false,
   });
+
+  bool get isScheduled =>
+      publishedAt != null && publishedAt!.isAfter(DateTime.now().toUtc());
+
+  /// Aspect ratio override selected by the owner (`original`, `1:1`, `4:5`, `16:9`).
+  double? get effectiveAspectRatio {
+    switch (aspectMode) {
+      case '1:1':
+        return 1.0;
+      case '4:5':
+        return 0.8;
+      case '16:9':
+        return 16 / 9;
+      default:
+        return naturalAspectRatio;
+    }
+  }
 
   /// Instagram-style clamped feed aspect ratio: 4:5 (0.8) to 1.91:1.
   /// Falls back to 1:1 when dimensions are unknown (older posts).
@@ -182,10 +225,17 @@ class PostItem {
     return PostItem(
       id: json['id'] as String? ?? '',
       caption: json['caption'] as String? ?? '',
+      location: json['location'] as String? ?? '',
       imageUrl: json['image_url'] as String? ?? '',
+      visibility: json['visibility'] as String? ?? 'default',
+      aspectMode: json['aspect_mode'] as String? ?? 'original',
+      publishedAt: DateTime.tryParse(json['published_at'] as String? ?? ''),
       imageWidth: (json['image_width'] as num?)?.toInt() ?? 0,
       imageHeight: (json['image_height'] as num?)?.toInt() ?? 0,
       media: media,
+      commentsDisabled: json['comments_disabled'] == true,
+      hideLikeCount: json['hide_like_count'] == true,
+      sharingDisabled: json['sharing_disabled'] == true,
       authorUserId: author['user_id'] as String? ?? '',
       authorUsername: author['username'] as String? ?? '',
       authorDisplayName: author['display_name'] as String? ?? '',
@@ -193,6 +243,7 @@ class PostItem {
       authorIsFollowing: author['is_following'] == true,
       authorFollowRequested: author['follow_requested'] == true,
       authorIsMe: author['is_me'] == true,
+      authorIsVerified: author['is_verified'] == true,
       createdAt: DateTime.tryParse(json['created_at'] as String? ?? ''),
       likeCount: (json['like_count'] as num?)?.toInt() ?? 0,
       commentCount: (json['comment_count'] as num?)?.toInt() ?? 0,
@@ -204,6 +255,11 @@ class PostItem {
 
   PostItem copyWith({
     String? caption,
+    String? location,
+    String? visibility,
+    bool? commentsDisabled,
+    bool? hideLikeCount,
+    bool? sharingDisabled,
     bool? authorIsFollowing,
     bool? authorFollowRequested,
     int? likeCount,
@@ -215,10 +271,17 @@ class PostItem {
       PostItem(
         id: id,
         caption: caption ?? this.caption,
+        location: location ?? this.location,
         imageUrl: imageUrl,
+        visibility: visibility ?? this.visibility,
+        aspectMode: aspectMode,
+        publishedAt: publishedAt,
         imageWidth: imageWidth,
         imageHeight: imageHeight,
         media: media,
+        commentsDisabled: commentsDisabled ?? this.commentsDisabled,
+        hideLikeCount: hideLikeCount ?? this.hideLikeCount,
+        sharingDisabled: sharingDisabled ?? this.sharingDisabled,
         authorUserId: authorUserId,
         authorUsername: authorUsername,
         authorDisplayName: authorDisplayName,
@@ -227,6 +290,7 @@ class PostItem {
         authorFollowRequested:
             authorFollowRequested ?? this.authorFollowRequested,
         authorIsMe: authorIsMe,
+        authorIsVerified: authorIsVerified,
         createdAt: createdAt,
         likeCount: likeCount ?? this.likeCount,
         commentCount: commentCount ?? this.commentCount,
@@ -264,7 +328,7 @@ class ShareResult {
 }
 
 class CommentItem {
-  final String id, postId, body;
+  final String id, postId, parentId, body;
   final String authorUserId, authorUsername, authorDisplayName;
   final DateTime? createdAt;
   final bool isMine;
@@ -274,6 +338,7 @@ class CommentItem {
   const CommentItem({
     required this.id,
     required this.postId,
+    this.parentId = '',
     required this.body,
     required this.authorUserId,
     required this.authorUsername,
@@ -287,6 +352,7 @@ class CommentItem {
   CommentItem copyWith({int? likeCount, bool? likedByMe}) => CommentItem(
         id: id,
         postId: postId,
+        parentId: parentId,
         body: body,
         authorUserId: authorUserId,
         authorUsername: authorUsername,
@@ -302,6 +368,7 @@ class CommentItem {
     return CommentItem(
       id: json['id'] as String? ?? '',
       postId: json['post_id'] as String? ?? '',
+      parentId: json['parent_id'] as String? ?? '',
       body: json['body'] as String? ?? '',
       authorUserId: author['user_id'] as String? ?? '',
       authorUsername: author['username'] as String? ?? '',
@@ -771,6 +838,8 @@ class SocialApi {
     String? bio,
     bool? isPrivate,
     bool? showActiveStatus,
+    String? birthDate,
+    bool? onboarded,
   }) async {
     final body = <String, dynamic>{
       if (username != null) 'username': username,
@@ -778,6 +847,8 @@ class SocialApi {
       if (bio != null) 'bio': bio,
       if (isPrivate != null) 'is_private': isPrivate,
       if (showActiveStatus != null) 'show_active_status': showActiveStatus,
+      if (birthDate != null) 'birth_date': birthDate,
+      if (onboarded != null) 'onboarded': onboarded,
     };
     final response = await auth.authorizedRequest('PATCH', '/v1/me',
         bodyBytes: utf8.encode(jsonEncode(body)));
@@ -841,8 +912,38 @@ class SocialApi {
   Future<PostItem> createPostMultiple({
     required List<({List<int> bytes, String filename})> images,
     required String caption,
+    bool commentsDisabled = false,
+    bool hideLikeCount = false,
+    bool sharingDisabled = false,
+    String visibility = 'default',
+    String aspectMode = 'original',
+    String location = '',
+    DateTime? publishedAt,
+    List<String>? altTexts,
+    void Function(int sent, int total)? onProgress,
   }) async {
-    if (images.length == 1) {
+    final fields = <String, String>{
+      'caption': caption,
+      if (commentsDisabled) 'comments_disabled': 'true',
+      if (hideLikeCount) 'hide_like_count': 'true',
+      if (sharingDisabled) 'sharing_disabled': 'true',
+      if (visibility != 'default') 'visibility': visibility,
+      if (aspectMode != 'original') 'aspect_mode': aspectMode,
+      if (location.trim().isNotEmpty) 'location': location.trim(),
+      if (publishedAt != null) 'published_at': publishedAt.toUtc().toIso8601String(),
+      if (altTexts != null && altTexts.any((e) => e.trim().isNotEmpty))
+        'alt_texts': jsonEncode(altTexts),
+    };
+    if (images.length == 1 &&
+        onProgress == null &&
+        !commentsDisabled &&
+        !hideLikeCount &&
+        !sharingDisabled &&
+        visibility == 'default' &&
+        aspectMode == 'original' &&
+        location.trim().isEmpty &&
+        publishedAt == null &&
+        (altTexts == null || altTexts.every((e) => e.trim().isEmpty))) {
       return createPost(
         imageBytes: images.first.bytes,
         filename: images.first.filename,
@@ -851,11 +952,37 @@ class SocialApi {
     }
     final response = await auth.authorizedMultipartMany(
       '/v1/posts',
-      fields: {'caption': caption},
-      fileField: 'images',
+      fields: fields,
+      fileField: images.length == 1 ? 'image' : 'images',
       files: images,
+      onProgress: onProgress,
     );
     return PostItem.fromJson(_expect(response, 201));
+  }
+
+  Future<PostItem> updatePost(
+    String id, {
+    String? caption,
+    bool? commentsDisabled,
+    bool? hideLikeCount,
+    bool? sharingDisabled,
+    String? visibility,
+    String? location,
+  }) async {
+    final body = <String, dynamic>{
+      if (caption != null) 'caption': caption,
+      if (commentsDisabled != null) 'comments_disabled': commentsDisabled,
+      if (hideLikeCount != null) 'hide_like_count': hideLikeCount,
+      if (sharingDisabled != null) 'sharing_disabled': sharingDisabled,
+      if (visibility != null) 'visibility': visibility,
+      if (location != null) 'location': location,
+    };
+    final response = await auth.authorizedRequest(
+      'PATCH',
+      '/v1/posts/${Uri.encodeComponent(id)}',
+      bodyBytes: utf8.encode(jsonEncode(body)),
+    );
+    return PostItem.fromJson(_expect(response, 200));
   }
 
   Future<void> deletePost(String id) async {
@@ -1046,12 +1173,14 @@ class SocialApi {
     required String filename,
     String caption = '',
     String? replyToId,
+    String? kind,
   }) async {
     final fields = <String, String>{};
     if (caption.trim().isNotEmpty) fields['caption'] = caption.trim();
     if (replyToId != null && replyToId.isNotEmpty) {
       fields['reply_to_id'] = replyToId;
     }
+    if (kind != null && kind.isNotEmpty) fields['kind'] = kind;
     final response = await auth.authorizedMultipart(
       '/v1/conversations/${Uri.encodeComponent(conversationId)}/media',
       fields: fields,
@@ -1163,11 +1292,67 @@ class SocialApi {
     _expect(response, 204);
   }
 
-  Future<CommentItem> addComment(String postId, String body) async {
+  Future<CommentItem> addComment(
+    String postId,
+    String body, {
+    String? parentId,
+  }) async {
+    final payload = <String, dynamic>{
+      'body': body,
+      if (parentId != null && parentId.isNotEmpty) 'parent_id': parentId,
+    };
     final response = await auth.authorizedRequest(
         'POST', '/v1/posts/${Uri.encodeComponent(postId)}/comments',
-        bodyBytes: utf8.encode(jsonEncode({'body': body})));
+        bodyBytes: utf8.encode(jsonEncode(payload)));
     return CommentItem.fromJson(_expect(response, 201));
+  }
+
+  Future<PostPage> exploreByTag(String tag, {String? cursor}) {
+    final clean = tag.trim().replaceFirst(RegExp(r'^#+'), '');
+    return _posts('/v1/explore?tag=${Uri.encodeQueryComponent(clean)}',
+        cursor: cursor);
+  }
+
+  Future<List<MessageItem>> searchMessages(
+      String conversationId, String query) async {
+    final response = await auth.authorizedRequest(
+      'GET',
+      '/v1/conversations/${Uri.encodeComponent(conversationId)}/search?q=${Uri.encodeQueryComponent(query.trim())}',
+    );
+    final raw = _expect(response, 200)['messages'];
+    if (raw is! List) return const [];
+    return raw
+        .whereType<Map<String, dynamic>>()
+        .map(MessageItem.fromJson)
+        .toList();
+  }
+
+  Future<Map<String, bool>> notificationPrefs() async {
+    final response =
+        await auth.authorizedRequest('GET', '/v1/me/notification-prefs');
+    final json = _expect(response, 200);
+    return {
+      'likes': json['likes'] as bool? ?? true,
+      'comments': json['comments'] as bool? ?? true,
+      'follows': json['follows'] as bool? ?? true,
+      'dms': json['dms'] as bool? ?? true,
+    };
+  }
+
+  Future<Map<String, bool>> updateNotificationPrefs(
+      Map<String, bool> patch) async {
+    final response = await auth.authorizedRequest(
+      'PATCH',
+      '/v1/me/notification-prefs',
+      bodyBytes: utf8.encode(jsonEncode(patch)),
+    );
+    final json = _expect(response, 200);
+    return {
+      'likes': json['likes'] as bool? ?? true,
+      'comments': json['comments'] as bool? ?? true,
+      'follows': json['follows'] as bool? ?? true,
+      'dms': json['dms'] as bool? ?? true,
+    };
   }
 
   Future<void> deleteComment(String id) async {
@@ -1279,6 +1464,93 @@ class SocialApi {
     _expect(response, 201);
   }
 
+  Future<List<StoryGroup>> storyTray() async {
+    final response = await auth.authorizedRequest('GET', '/v1/stories/tray');
+    final data = _expect(response, 200);
+    final raw = data['groups'] as List<dynamic>? ?? const [];
+    return raw
+        .whereType<Map<String, dynamic>>()
+        .map(StoryGroup.fromJson)
+        .toList();
+  }
+
+  Future<List<StoryItem>> userStories(String userId) async {
+    final response = await auth.authorizedRequest(
+      'GET',
+      '/v1/users/${Uri.encodeComponent(userId)}/stories',
+    );
+    final data = _expect(response, 200);
+    final raw = data['stories'] as List<dynamic>? ?? const [];
+    return raw
+        .whereType<Map<String, dynamic>>()
+        .map(StoryItem.fromJson)
+        .toList();
+  }
+
+  Future<StoryItem> createStory({
+    required List<int> bytes,
+    required String filename,
+    String caption = '',
+    void Function(int sent, int total)? onProgress,
+  }) async {
+    final response = await auth.authorizedMultipartMany(
+      '/v1/stories',
+      fields: {
+        if (caption.trim().isNotEmpty) 'caption': caption.trim(),
+      },
+      fileField: 'media',
+      files: [(bytes: bytes, filename: filename)],
+      onProgress: onProgress,
+    );
+    return StoryItem.fromJson(_expect(response, 201));
+  }
+
+  Future<void> markStoryViewed(String storyId) async {
+    final response = await auth.authorizedRequest(
+      'POST',
+      '/v1/stories/${Uri.encodeComponent(storyId)}/view',
+    );
+    _expect(response, 204);
+  }
+
+  Future<void> reactToStory(String storyId, String emoji) async {
+    final response = await auth.authorizedRequest(
+      'POST',
+      '/v1/stories/${Uri.encodeComponent(storyId)}/react',
+      bodyBytes: utf8.encode(jsonEncode({'emoji': emoji})),
+    );
+    _expect(response, 204);
+  }
+
+  Future<void> removeStoryReaction(String storyId) async {
+    final response = await auth.authorizedRequest(
+      'DELETE',
+      '/v1/stories/${Uri.encodeComponent(storyId)}/react',
+    );
+    _expect(response, 204);
+  }
+
+  Future<List<StoryViewer>> storyViewers(String storyId) async {
+    final response = await auth.authorizedRequest(
+      'GET',
+      '/v1/stories/${Uri.encodeComponent(storyId)}/viewers',
+    );
+    final data = _expect(response, 200);
+    final raw = data['viewers'] as List<dynamic>? ?? const [];
+    return raw
+        .whereType<Map<String, dynamic>>()
+        .map(StoryViewer.fromJson)
+        .toList();
+  }
+
+  Future<void> deleteStory(String storyId) async {
+    final response = await auth.authorizedRequest(
+      'DELETE',
+      '/v1/stories/${Uri.encodeComponent(storyId)}',
+    );
+    _expect(response, 204);
+  }
+
   Map<String, dynamic> _expect(http.Response response, int status) {
     if (response.statusCode == status) {
       if (status == 204) return const {};
@@ -1341,4 +1613,157 @@ class SocialException implements Exception {
   const SocialException(this.message);
   @override
   String toString() => message;
+}
+
+class StoryItem {
+  const StoryItem({
+    required this.id,
+    required this.userId,
+    required this.mediaType,
+    required this.contentType,
+    required this.mediaUrl,
+    required this.width,
+    required this.height,
+    required this.caption,
+    required this.createdAt,
+    required this.expiresAt,
+    required this.viewed,
+    required this.viewerCount,
+    required this.reactionCount,
+    required this.myReaction,
+    required this.isOwner,
+  });
+
+  final String id;
+  final String userId;
+  final String mediaType;
+  final String contentType;
+  final String mediaUrl;
+  final int width;
+  final int height;
+  final String caption;
+  final DateTime createdAt;
+  final DateTime expiresAt;
+  final bool viewed;
+  final int viewerCount;
+  final int reactionCount;
+  final String myReaction;
+  final bool isOwner;
+
+  bool get isVideo => mediaType == 'video';
+
+  StoryItem copyWith({
+    bool? viewed,
+    int? viewerCount,
+    int? reactionCount,
+    String? myReaction,
+  }) =>
+      StoryItem(
+        id: id,
+        userId: userId,
+        mediaType: mediaType,
+        contentType: contentType,
+        mediaUrl: mediaUrl,
+        width: width,
+        height: height,
+        caption: caption,
+        createdAt: createdAt,
+        expiresAt: expiresAt,
+        viewed: viewed ?? this.viewed,
+        viewerCount: viewerCount ?? this.viewerCount,
+        reactionCount: reactionCount ?? this.reactionCount,
+        myReaction: myReaction ?? this.myReaction,
+        isOwner: isOwner,
+      );
+
+  factory StoryItem.fromJson(Map<String, dynamic> j) => StoryItem(
+        id: j['id'] as String? ?? '',
+        userId: j['user_id'] as String? ?? '',
+        mediaType: j['media_type'] as String? ?? 'image',
+        contentType: j['content_type'] as String? ?? 'image/jpeg',
+        mediaUrl: j['media_url'] as String? ?? '',
+        width: (j['width'] as num?)?.toInt() ?? 0,
+        height: (j['height'] as num?)?.toInt() ?? 0,
+        caption: j['caption'] as String? ?? '',
+        createdAt:
+            DateTime.tryParse(j['created_at'] as String? ?? '') ?? DateTime.now(),
+        expiresAt:
+            DateTime.tryParse(j['expires_at'] as String? ?? '') ?? DateTime.now(),
+        viewed: j['viewed'] as bool? ?? false,
+        viewerCount: (j['viewer_count'] as num?)?.toInt() ?? 0,
+        reactionCount: (j['reaction_count'] as num?)?.toInt() ?? 0,
+        myReaction: j['my_reaction'] as String? ?? '',
+        isOwner: j['is_owner'] as bool? ?? false,
+      );
+}
+
+class StoryGroup {
+  const StoryGroup({
+    required this.userId,
+    required this.username,
+    required this.displayName,
+    required this.avatarUrl,
+    required this.isVerified,
+    required this.isSelf,
+    required this.hasUnseen,
+    required this.latestAt,
+    required this.stories,
+  });
+
+  final String userId;
+  final String username;
+  final String displayName;
+  final String avatarUrl;
+  final bool isVerified;
+  final bool isSelf;
+  final bool hasUnseen;
+  final DateTime latestAt;
+  final List<StoryItem> stories;
+
+  factory StoryGroup.fromJson(Map<String, dynamic> j) => StoryGroup(
+        userId: j['user_id'] as String? ?? '',
+        username: j['username'] as String? ?? '',
+        displayName: j['display_name'] as String? ?? '',
+        avatarUrl: j['avatar_url'] as String? ?? '',
+        isVerified: j['is_verified'] as bool? ?? false,
+        isSelf: j['is_self'] as bool? ?? false,
+        hasUnseen: j['has_unseen'] as bool? ?? false,
+        latestAt:
+            DateTime.tryParse(j['latest_at'] as String? ?? '') ?? DateTime.now(),
+        stories: (j['stories'] as List<dynamic>? ?? const [])
+            .whereType<Map<String, dynamic>>()
+            .map(StoryItem.fromJson)
+            .toList(),
+      );
+}
+
+class StoryViewer {
+  const StoryViewer({
+    required this.userId,
+    required this.username,
+    required this.displayName,
+    required this.avatarUrl,
+    required this.isVerified,
+    required this.viewedAt,
+    required this.emoji,
+  });
+
+  final String userId;
+  final String username;
+  final String displayName;
+  final String avatarUrl;
+  final bool isVerified;
+  final DateTime viewedAt;
+  final String emoji;
+
+  factory StoryViewer.fromJson(Map<String, dynamic> j) => StoryViewer(
+        userId: j['user_id'] as String? ?? '',
+        username: j['username'] as String? ?? '',
+        displayName: j['display_name'] as String? ?? '',
+        avatarUrl: j['avatar_url'] as String? ?? '',
+        isVerified: j['is_verified'] as bool? ?? false,
+        viewedAt:
+            DateTime.tryParse(j['viewed_at'] as String? ?? '') ?? DateTime.now(),
+        emoji: j['emoji'] as String? ?? '',
+      );
 }

@@ -140,8 +140,19 @@ class _AuthScreenState extends State<AuthScreen> {
 
   Future<void> _submit() async {
     FocusManager.instance.primaryFocus?.unfocus();
-    if (!needsCode && !RegExp(r'^[^@\s]+@[^@\s]+$').hasMatch(email.text.trim())) {
-      throw const AuthException('Enter your email address.');
+    if (!needsCode) {
+      final raw = email.text.trim();
+      final isEmail = RegExp(r'^[^@\s]+@[^@\s]+$').hasMatch(raw);
+      final cleanedUser = raw.replaceFirst(RegExp(r'^@+'), '');
+      final isUsername =
+          RegExp(r'^[A-Za-z0-9_]{3,30}$').hasMatch(cleanedUser);
+      if (mode == _Mode.login) {
+        if (!isEmail && !isUsername) {
+          throw const AuthException('Enter your email or username.');
+        }
+      } else if (!isEmail) {
+        throw const AuthException('Enter your email address.');
+      }
     }
     if (needsCode && code.text.trim().isEmpty) {
       throw const AuthException('Paste the code from your email.');
@@ -278,18 +289,15 @@ class _AuthScreenState extends State<AuthScreen> {
       child: SafeArea(
         child: LayoutBuilder(
           builder: (context, constraints) => SingleChildScrollView(
-            padding: EdgeInsets.fromLTRB(
-              28,
-              28,
-              28,
-              28 + MediaQuery.of(context).viewInsets.bottom,
-            ),
-            child: ConstrainedBox(
-              constraints: BoxConstraints(
-                minHeight:
-                    (constraints.maxHeight - 56).clamp(0, double.infinity),
-              ),
-              child: IntrinsicHeight(
+            padding: const EdgeInsets.all(28),
+            child: Center(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxWidth: 420,
+                  minHeight:
+                      (constraints.maxHeight - 56).clamp(0, double.infinity),
+                ),
+                child: IntrinsicHeight(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
@@ -393,10 +401,21 @@ class _AuthScreenState extends State<AuthScreen> {
                         controller: email,
                         focusNode: _emailFocus,
                         palette: palette,
-                        placeholder: 'Email address',
-                        icon: LucideIcons.mail,
-                        keyboardType: TextInputType.emailAddress,
-                        autofillHints: const [AutofillHints.email],
+                        placeholder: mode == _Mode.login
+                            ? 'Email or username'
+                            : 'Email address',
+                        icon: mode == _Mode.login
+                            ? LucideIcons.user
+                            : LucideIcons.mail,
+                        keyboardType: mode == _Mode.login
+                            ? TextInputType.text
+                            : TextInputType.emailAddress,
+                        autofillHints: mode == _Mode.login
+                            ? const [
+                                AutofillHints.username,
+                                AutofillHints.email,
+                              ]
+                            : const [AutofillHints.email],
                       ),
                     if (needsPassword) ...[
                       const SizedBox(height: 14),
@@ -516,6 +535,7 @@ class _AuthScreenState extends State<AuthScreen> {
                     ),
                   ],
                 ),
+              ),
               ),
             ),
           ),

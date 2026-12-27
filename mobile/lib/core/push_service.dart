@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'dart:io' show Platform;
+import 'platform_io.dart';
 
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
@@ -109,7 +109,7 @@ class PushService {
       if (settings.authorizationStatus == AuthorizationStatus.denied) {
         return;
       }
-      final platform = Platform.isIOS ? 'ios' : 'android';
+      final platform = isIOSPlatform ? 'ios' : 'android';
       // Standard FCM registration token used by our FCM HTTP v1 backend.
       // ignore: deprecated_member_use
       final token = await messaging.getToken();
@@ -143,7 +143,7 @@ class PushService {
             PushNotificationPayload.fromRemoteMessage(initial));
       }
 
-      if (Platform.isAndroid) {
+      if (isAndroidPlatform) {
         _nativeChannel.setMethodCallHandler((call) async {
           if (call.method == 'onNotificationTap' && call.arguments is Map) {
             final args = Map<String, dynamic>.from(call.arguments as Map);
@@ -178,7 +178,7 @@ class PushService {
   }
 
   Future<void> stopListeners() async {
-    if (!kIsWeb && Platform.isAndroid) {
+    if (!kIsWeb && isAndroidPlatform) {
       _nativeChannel.setMethodCallHandler(null);
     }
     await _tokenSub?.cancel();

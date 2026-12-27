@@ -47,6 +47,9 @@ type Profile struct {
 	IsMe            bool      `json:"is_me"`
 	IsPrivate        bool      `json:"is_private"`
 	ShowActiveStatus bool      `json:"show_active_status"`
+	IsVerified       bool      `json:"is_verified"`
+	Onboarded        bool      `json:"onboarded"`
+	BirthDate        string    `json:"birth_date,omitempty"`
 	FollowRequested  bool      `json:"follow_requested"`
 	CanViewContent   bool      `json:"can_view_content"`
 	CreatedAt        time.Time `json:"created_at"`
@@ -58,6 +61,8 @@ type ProfileUpdate struct {
 	Bio              *string
 	IsPrivate        *bool
 	ShowActiveStatus *bool
+	BirthDate        *string
+	Onboarded        *bool
 }
 
 type Author struct {
@@ -65,6 +70,7 @@ type Author struct {
 	Username        string `json:"username"`
 	DisplayName     string `json:"display_name"`
 	AvatarURL       string `json:"avatar_url,omitempty"`
+	IsVerified      bool   `json:"is_verified"`
 	IsFollowing     bool   `json:"is_following"`
 	FollowRequested bool   `json:"follow_requested"`
 	IsMe            bool   `json:"is_me"`
@@ -75,22 +81,50 @@ type PostMedia struct {
 	Width       int    `json:"width"`
 	Height      int    `json:"height"`
 	ContentType string `json:"content_type"`
+	AltText     string `json:"alt_text,omitempty"`
 }
 
 type Post struct {
-	ID           string      `json:"id"`
-	Caption      string      `json:"caption"`
-	ImageURL     string      `json:"image_url"`
-	ImageWidth   int         `json:"image_width"`
-	ImageHeight  int         `json:"image_height"`
-	Media        []PostMedia `json:"media,omitempty"`
-	CreatedAt    time.Time   `json:"created_at"`
-	Author       Author      `json:"author"`
-	LikeCount    int64       `json:"like_count"`
-	CommentCount int64       `json:"comment_count"`
-	ShareCount   int64       `json:"share_count"`
-	Liked        bool        `json:"liked"`
-	Bookmarked   bool        `json:"bookmarked"`
+	ID               string      `json:"id"`
+	Caption          string      `json:"caption"`
+	Location         string      `json:"location,omitempty"`
+	AspectMode       string      `json:"aspect_mode"`
+	PublishedAt      time.Time   `json:"published_at"`
+	ImageURL         string      `json:"image_url"`
+	ImageWidth       int         `json:"image_width"`
+	ImageHeight      int         `json:"image_height"`
+	Media            []PostMedia `json:"media,omitempty"`
+	CommentsDisabled bool        `json:"comments_disabled"`
+	HideLikeCount    bool        `json:"hide_like_count"`
+	SharingDisabled  bool        `json:"sharing_disabled"`
+	Visibility       string      `json:"visibility"`
+	CreatedAt        time.Time   `json:"created_at"`
+	Author           Author      `json:"author"`
+	LikeCount        int64       `json:"like_count"`
+	CommentCount     int64       `json:"comment_count"`
+	ShareCount       int64       `json:"share_count"`
+	Liked            bool        `json:"liked"`
+	Bookmarked       bool        `json:"bookmarked"`
+}
+
+type PostControls struct {
+	CommentsDisabled bool
+	HideLikeCount    bool
+	SharingDisabled  bool
+	Visibility       string
+	Location         string
+	AspectMode       string
+	PublishedAt      *time.Time
+	AltTexts         []string
+}
+
+type PostUpdate struct {
+	Caption          *string
+	CommentsDisabled *bool
+	HideLikeCount    *bool
+	SharingDisabled  *bool
+	Visibility       *string
+	Location         *string
 }
 
 type PostPage struct {
@@ -101,6 +135,7 @@ type PostPage struct {
 type Comment struct {
 	ID        string    `json:"id"`
 	PostID    string    `json:"post_id"`
+	ParentID  string    `json:"parent_id,omitempty"`
 	Body      string    `json:"body"`
 	CreatedAt time.Time `json:"created_at"`
 	Author    Author    `json:"author"`
@@ -256,6 +291,9 @@ SELECT p.user_id, p.username, p.display_name, p.bio, p.avatar_key, p.created_at,
   EXISTS(SELECT 1 FROM user_blocks b WHERE b.blocker_id = $1 AND b.blocked_id = p.user_id),
   p.is_private,
   p.show_active_status,
+  p.is_verified,
+  p.onboarded,
+  COALESCE(p.birth_date::text, ''),
   EXISTS(SELECT 1 FROM follow_requests fr WHERE fr.requester_id = $1 AND fr.recipient_id = p.user_id),
   can_view_content($1, p.user_id)
 FROM profiles p
@@ -264,7 +302,8 @@ WHERE p.username = $2
   AND NOT EXISTS(SELECT 1 FROM user_blocks b WHERE b.blocker_id = p.user_id AND b.blocked_id = $1)`, viewerID, username).Scan(
 		&profile.UserID, &profile.Username, &profile.DisplayName, &profile.Bio, &avatarKey, &profile.CreatedAt,
 		&profile.FollowerCount, &profile.FollowingCount, &profile.PostCount, &profile.IsFollowing, &profile.IsBlocked,
-		&profile.IsPrivate, &profile.ShowActiveStatus, &profile.FollowRequested, &profile.CanViewContent,
+		&profile.IsPrivate, &profile.ShowActiveStatus, &profile.IsVerified, &profile.Onboarded, &profile.BirthDate,
+		&profile.FollowRequested, &profile.CanViewContent,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Profile{}, ErrNotFound
@@ -288,13 +327,18 @@ SELECT p.user_id, p.username, p.display_name, p.bio, p.avatar_key, p.created_at,
   (SELECT count(*) FROM follows f WHERE f.following_id = p.user_id),
   (SELECT count(*) FROM follows f WHERE f.follower_id = p.user_id),
   (SELECT count(*) FROM posts po WHERE po.user_id = p.user_id),
-  EXISTS(SELECT 1 FROM follows f WHERE f.follower_id = $1 AND f.following_id = p.user_id), p.is_private
+  EXISTS(SELECT 1 FROM follows f WHERE f.follower_id = $1 AND f.following_id = p.user_id),
+  p.is_private,
+  p.show_active_status,
+  p.is_verified,
+  p.onboarded,
+  COALESCE(p.birth_date::text, '')
 FROM profiles p
 JOIN users u ON u.id = p.user_id AND u.status = 'active'
 WHERE p.user_id = $1`, userID).Scan(
 		&profile.UserID, &profile.Username, &profile.DisplayName, &profile.Bio, &avatarKey, &profile.CreatedAt,
 		&profile.FollowerCount, &profile.FollowingCount, &profile.PostCount, &profile.IsFollowing,
-		&profile.IsPrivate,
+		&profile.IsPrivate, &profile.ShowActiveStatus, &profile.IsVerified, &profile.Onboarded, &profile.BirthDate,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Profile{}, ErrNotFound
@@ -411,8 +455,10 @@ SET username = COALESCE($2, username),
     bio = COALESCE($4, bio),
     is_private = COALESCE($5, is_private),
     show_active_status = COALESCE($6, show_active_status),
+    birth_date = COALESCE(NULLIF($7, '')::date, birth_date),
+    onboarded = COALESCE($8, onboarded),
     updated_at = now()
-WHERE user_id = $1`, userID, username, displayName, bio, update.IsPrivate, update.ShowActiveStatus)
+WHERE user_id = $1`, userID, username, displayName, bio, update.IsPrivate, update.ShowActiveStatus, update.BirthDate, update.Onboarded)
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
@@ -754,7 +800,8 @@ func (s *Service) listPosts(ctx context.Context, viewerID, rawCursor string, lim
 		cursorTime, cursorID = cursor.CreatedAt, cursor.ID
 	}
 	rows, err := s.DB.Query(ctx, `
-SELECT p.id, p.caption, p.image_key, p.image_width, p.image_height, p.created_at, p.user_id, pr.username, pr.display_name, pr.avatar_key,
+SELECT p.id, p.caption, p.image_key, p.image_width, p.image_height, p.created_at, p.user_id, pr.username, pr.display_name, pr.avatar_key, pr.is_verified,
+  p.comments_disabled, p.hide_like_count, p.sharing_disabled, p.visibility, p.location, p.aspect_mode, p.published_at,
   EXISTS (SELECT 1 FROM follows f WHERE f.follower_id = $1 AND f.following_id = p.user_id),
   EXISTS (SELECT 1 FROM follow_requests fr WHERE fr.requester_id = $1 AND fr.recipient_id = p.user_id),
   (p.user_id = $1),
@@ -767,6 +814,8 @@ FROM posts p
 JOIN profiles pr ON pr.user_id = p.user_id
 JOIN users u ON u.id = p.user_id AND u.status = 'active'`+whereClause+`
 AND can_view_content($1, p.user_id)
+AND (p.user_id = $1 OR p.published_at <= now())
+AND (p.user_id = $1 OR p.visibility = 'default' OR (p.visibility = 'followers' AND EXISTS (SELECT 1 FROM follows f WHERE f.follower_id = $1 AND f.following_id = p.user_id)))
 ORDER BY p.created_at DESC, p.id DESC
 LIMIT $4`, viewerID, cursorTime, cursorID, limit+1)
 	if err != nil {
@@ -809,9 +858,14 @@ func scanPost(rows pgx.Rows) (Post, string, string, error) {
 	var post Post
 	var imageKey, avatarKey string
 	err := rows.Scan(&post.ID, &post.Caption, &imageKey, &post.ImageWidth, &post.ImageHeight, &post.CreatedAt,
-		&post.Author.UserID, &post.Author.Username, &post.Author.DisplayName, &avatarKey,
+		&post.Author.UserID, &post.Author.Username, &post.Author.DisplayName, &avatarKey, &post.Author.IsVerified,
+		&post.CommentsDisabled, &post.HideLikeCount, &post.SharingDisabled, &post.Visibility, &post.Location,
+		&post.AspectMode, &post.PublishedAt,
 		&post.Author.IsFollowing, &post.Author.FollowRequested, &post.Author.IsMe,
 		&post.LikeCount, &post.CommentCount, &post.ShareCount, &post.Liked, &post.Bookmarked)
+	if post.HideLikeCount && !post.Author.IsMe {
+		post.LikeCount = 0
+	}
 	return post, imageKey, avatarKey, err
 }
 
@@ -835,7 +889,8 @@ func (s *Service) UserPosts(ctx context.Context, viewerID, username, rawCursor s
 		cursorTime, cursorID = cursor.CreatedAt, cursor.ID
 	}
 	rows, err := s.DB.Query(ctx, `
-SELECT p.id, p.caption, p.image_key, p.image_width, p.image_height, p.created_at, p.user_id, pr.username, pr.display_name, pr.avatar_key,
+SELECT p.id, p.caption, p.image_key, p.image_width, p.image_height, p.created_at, p.user_id, pr.username, pr.display_name, pr.avatar_key, pr.is_verified,
+  p.comments_disabled, p.hide_like_count, p.sharing_disabled, p.visibility, p.location, p.aspect_mode, p.published_at,
   EXISTS (SELECT 1 FROM follows f WHERE f.follower_id = $5 AND f.following_id = p.user_id),
   EXISTS (SELECT 1 FROM follow_requests fr WHERE fr.requester_id = $5 AND fr.recipient_id = p.user_id),
   (p.user_id = $5),
@@ -848,6 +903,8 @@ FROM posts p
 JOIN profiles pr ON pr.user_id = p.user_id
 WHERE p.user_id = $1
   AND can_view_content($5, p.user_id)
+  AND (p.user_id = $5 OR p.published_at <= now())
+  AND (p.user_id = $5 OR p.visibility = 'default' OR (p.visibility = 'followers' AND EXISTS (SELECT 1 FROM follows f WHERE f.follower_id = $5 AND f.following_id = p.user_id)))
   AND ($2::timestamptz IS NULL OR (p.created_at, p.id) < ($2::timestamptz, $3::uuid))
 ORDER BY p.created_at DESC, p.id DESC
 LIMIT $4`, target, cursorTime, cursorID, limit+1, viewerID)
@@ -996,6 +1053,7 @@ WITH inserted AS (
   SELECT p.id, $2, $3 FROM posts p
   JOIN users u ON u.id = p.user_id AND u.status = 'active'
   WHERE p.id = $1 AND can_view_content($2, p.user_id)
+    AND (NOT p.comments_disabled OR p.user_id = $2)
   RETURNING id, post_id, user_id, body, created_at
 ), notified AS (
   INSERT INTO notifications(recipient_id, actor_id, type, post_id, comment_id)
@@ -1040,7 +1098,7 @@ func (s *Service) Comments(ctx context.Context, viewerID, postID, rawCursor stri
 		cursorTime, cursorID = cursor.CreatedAt, cursor.ID
 	}
 	rows, err := s.DB.Query(ctx, `
-SELECT c.id, c.post_id, c.body, c.created_at, c.user_id, pr.username, pr.display_name,
+SELECT c.id, c.post_id, COALESCE(c.parent_id::text, ''), c.body, c.created_at, c.user_id, pr.username, pr.display_name,
   (SELECT count(*) FROM comment_likes cl WHERE cl.comment_id = c.id),
   EXISTS(SELECT 1 FROM comment_likes cl WHERE cl.comment_id = c.id AND cl.user_id = $5)
 FROM comments c
@@ -1066,7 +1124,7 @@ LIMIT $4`, postID, cursorTime, cursorID, limit+1, viewerID)
 			break
 		}
 		var comment Comment
-		if err := rows.Scan(&comment.ID, &comment.PostID, &comment.Body, &comment.CreatedAt,
+		if err := rows.Scan(&comment.ID, &comment.PostID, &comment.ParentID, &comment.Body, &comment.CreatedAt,
 			&comment.Author.UserID, &comment.Author.Username, &comment.Author.DisplayName,
 			&comment.LikeCount, &comment.LikedByMe); err != nil {
 			return CommentPage{}, err

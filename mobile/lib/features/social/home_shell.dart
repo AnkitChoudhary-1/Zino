@@ -7,9 +7,11 @@ import '../../core/auth_api.dart';
 import '../../core/push_service.dart';
 import '../../core/social_api.dart';
 import '../auth/auth_screen.dart';
+import '../auth/onboarding_screen.dart';
 import 'create_post_screen.dart';
 import 'discover_screen.dart';
 import 'feed_screen.dart';
+import 'inline_video_player.dart';
 import 'messages_screen.dart';
 import 'notifications_screen.dart';
 import 'profile_screen.dart';
@@ -54,6 +56,31 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     _refreshUnreadMessages();
     _connectEvents();
     unawaited(_setupPush());
+    unawaited(_checkOnboarding());
+  }
+
+  Future<void> _checkOnboarding() async {
+    try {
+      final me = await social.me();
+      if (!mounted || me.onboarded) return;
+      await Navigator.of(context, rootNavigator: true).push(
+        CupertinoPageRoute(
+          fullscreenDialog: true,
+          builder: (ctx) => OnboardingScreen(
+            api: social,
+            initialProfile: me,
+            onSessionExpired: _leaveToAuth,
+            onFinished: () {
+              Navigator.of(ctx).pop();
+              feedVersion.value++;
+              profileVersion.value++;
+            },
+          ),
+        ),
+      );
+    } catch (_) {
+      // Best-effort check; widget tests or offline startup skip gracefully.
+    }
   }
 
   @override
@@ -323,6 +350,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
       }
     }));
     social.clearImageCache();
+    InlineVideoPlayer.clearCache();
     if (!mounted) return;
     Navigator.of(context).pushAndRemoveUntil(
       CupertinoPageRoute(builder: (_) => AuthScreen(api: widget.api)),
@@ -399,100 +427,308 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     );
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final palette = ZinoPalette.of(context);
-    final scaffold = CupertinoTabScaffold(
-      controller: tabs,
-      tabBar: CupertinoTabBar(
-        backgroundColor: palette.tabBar,
-        activeColor: ZinoPalette.coral,
-        inactiveColor: palette.textMuted,
-        border: Border(top: BorderSide(color: palette.border)),
-        iconSize: 22,
-        height: 48,
-        items: [
-          BottomNavigationBarItem(
-            icon: Semantics(
-              label: 'Feed',
-              child: const Icon(LucideIcons.house, size: 22),
+  Widget _buildTab(int index) {
+    switch (index) {
+      case 0:
+        return FeedScreen(
+          api: social,
+          onSessionExpired: _leaveToAuth,
+          refreshSignal: feedVersion,
+          onOpenDiscover: () => tabs.index = 1,
+          onOpenCreate: _openCreatePost,
+        );
+      case 1:
+        return DiscoverScreen(
+          api: social,
+          onSessionExpired: _leaveToAuth,
+          onFollowChanged: () {
+            feedVersion.value++;
+            profileVersion.value++;
+          },
+        );
+      case 2:
+        return MessagesScreen(
+          api: social,
+          onSessionExpired: _leaveToAuth,
+          refreshSignal: messagesVersion,
+          presenceUpdates: presenceUpdates,
+          realtimeEvents: realtimeEvents,
+          onUnreadChanged: (count) => unreadMessages.value = count,
+        );
+      case 3:
+        return NotificationsScreen(
+          api: social,
+          onSessionExpired: _leaveToAuth,
+          onUnreadChanged: (count) => unreadNotifications.value = count,
+        );
+      default:
+        return ProfileScreen(
+          api: social,
+          onSessionExpired: _leaveToAuth,
+          refreshSignal: profileVersion,
+        );
+    }
+  }
+
+  Widget _sidebarItem({
+    required ZinoPalette palette,
+    required IconData icon,
+    required String label,
+    required bool active,
+    required VoidCallback onTap,
+    ValueNotifier<int>? badge,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+          decoration: BoxDecoration(
+            color: active
+                ? ZinoPalette.coral.withValues(alpha: 0.12)
+                : CupertinoColors.transparent,
+            borderRadius: BorderRadius.circular(14),
+          ),
+          child: Row(
+            children: [
+              Icon(
+                icon,
+                size: 21,
+                color: active ? ZinoPalette.coral : palette.text,
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: active ? FontWeight.w800 : FontWeight.w500,
+                    color: active ? ZinoPalette.coral : palette.text,
+                  ),
+                ),
+              ),
+              if (badge != null)
+                ValueListenableBuilder<int>(
+                  valueListenable: badge,
+                  builder: (_, count, __) {
+                    if (count <= 0) return const SizedBox.shrink();
+                    return Container(
+                      constraints: const BoxConstraints(minWidth: 20),
+                      height: 20,
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: ZinoPalette.coral,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        count > 99 ? '99+' : '$count',
+                        style: const TextStyle(
+                          color: CupertinoColors.white,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    );
+                  },
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDesktopLayout(ZinoPalette palette) {
+    return CupertinoPageScaffold(
+      backgroundColor: palette.phoneBg,
+      child: Row(
+        children: [
+          Container(
+            width: 228,
+            decoration: BoxDecoration(
+              color: palette.surface,
+              border: Border(right: BorderSide(color: palette.border)),
+            ),
+            child: SafeArea(
+              child: ListenableBuilder(
+                listenable: tabs,
+                builder: (_, __) {
+                  final active = tabs.index;
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(22, 22, 16, 20),
+                        child: Row(
+                          children: [
+                            const ZinoMark(size: 30),
+                            const SizedBox(width: 10),
+                            Text(
+                              'Zino',
+                              style: TextStyle(
+                                fontSize: 22,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: -0.5,
+                                color: palette.text,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      _sidebarItem(
+                        palette: palette,
+                        icon: LucideIcons.house,
+                        label: 'Feed',
+                        active: active == 0,
+                        onTap: () => tabs.index = 0,
+                      ),
+                      _sidebarItem(
+                        palette: palette,
+                        icon: LucideIcons.search,
+                        label: 'Discover',
+                        active: active == 1,
+                        onTap: () => tabs.index = 1,
+                      ),
+                      _sidebarItem(
+                        palette: palette,
+                        icon: LucideIcons.message_circle,
+                        label: 'Messages',
+                        active: active == 2,
+                        badge: unreadMessages,
+                        onTap: () => tabs.index = 2,
+                      ),
+                      _sidebarItem(
+                        palette: palette,
+                        icon: LucideIcons.bell,
+                        label: 'Activity',
+                        active: active == 3,
+                        badge: unreadNotifications,
+                        onTap: () => tabs.index = 3,
+                      ),
+                      _sidebarItem(
+                        palette: palette,
+                        icon: LucideIcons.square_plus,
+                        label: 'Create',
+                        active: false,
+                        onTap: _openCreatePost,
+                      ),
+                      _sidebarItem(
+                        palette: palette,
+                        icon: LucideIcons.user,
+                        label: 'Profile',
+                        active: active == 4,
+                        onTap: () => tabs.index = 4,
+                      ),
+                      const Spacer(),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(22, 8, 16, 18),
+                        child: Text(
+                          'Zino Web',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: palette.textMuted,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                    ],
+                  );
+                },
+              ),
             ),
           ),
-          BottomNavigationBarItem(
-            icon: Semantics(
-              label: 'Discover',
-              child: const Icon(LucideIcons.search, size: 22),
-            ),
-          ),
-          BottomNavigationBarItem(
-            icon: _badgedIcon(
-              LucideIcons.message_circle,
-              'Messages',
-              unreadMessages,
-              const ValueKey('messages-badge'),
-              palette,
-            ),
-          ),
-          BottomNavigationBarItem(
-            icon: _badgedIcon(
-              LucideIcons.bell,
-              'Activity',
-              unreadNotifications,
-              const ValueKey('activity-badge'),
-              palette,
-            ),
-          ),
-          BottomNavigationBarItem(
-            icon: Semantics(
-              label: 'Profile',
-              child: const Icon(LucideIcons.user, size: 22),
+          Expanded(
+            child: ListenableBuilder(
+              listenable: tabs,
+              builder: (_, __) {
+                final idx = tabs.index;
+                final double maxW = switch (idx) {
+                  0 => 540, // Feed (Instagram Web sweet spot)
+                  1 => 680, // Discover
+                  2 => double.infinity, // Messages uses full width
+                  3 => 620, // Activity
+                  _ => 820, // Profile
+                };
+                return ColoredBox(
+                  color: palette.phoneBg,
+                  child: Align(
+                    alignment: Alignment.topCenter,
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(maxWidth: maxW),
+                      child: IndexedStack(
+                        index: idx,
+                        children: List.generate(5, _buildTab),
+                      ),
+                    ),
+                  ),
+                );
+              },
             ),
           ),
         ],
       ),
-      tabBuilder: (context, index) {
-        switch (index) {
-          case 0:
-            return FeedScreen(
-              api: social,
-              onSessionExpired: _leaveToAuth,
-              refreshSignal: feedVersion,
-              onOpenDiscover: () => tabs.index = 1,
-              onOpenCreate: _openCreatePost,
-            );
-          case 1:
-            return DiscoverScreen(
-              api: social,
-              onSessionExpired: _leaveToAuth,
-              onFollowChanged: () {
-                feedVersion.value++;
-                profileVersion.value++;
-              },
-            );
-          case 2:
-            return MessagesScreen(
-              api: social,
-              onSessionExpired: _leaveToAuth,
-              refreshSignal: messagesVersion,
-              presenceUpdates: presenceUpdates,
-              realtimeEvents: realtimeEvents,
-              onUnreadChanged: (count) => unreadMessages.value = count,
-            );
-          case 3:
-            return NotificationsScreen(
-              api: social,
-              onSessionExpired: _leaveToAuth,
-              onUnreadChanged: (count) => unreadNotifications.value = count,
-            );
-          default:
-            return ProfileScreen(
-              api: social,
-              onSessionExpired: _leaveToAuth,
-              refreshSignal: profileVersion,
-            );
-        }
-      },
     );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = ZinoPalette.of(context);
+    final isWide = MediaQuery.sizeOf(context).width >= 840;
+    final scaffold = isWide
+        ? _buildDesktopLayout(palette)
+        : CupertinoTabScaffold(
+            controller: tabs,
+            tabBar: CupertinoTabBar(
+              backgroundColor: palette.tabBar,
+              activeColor: ZinoPalette.coral,
+              inactiveColor: palette.textMuted,
+              border: Border(top: BorderSide(color: palette.border)),
+              iconSize: 22,
+              height: 48,
+              items: [
+                BottomNavigationBarItem(
+                  icon: Semantics(
+                    label: 'Feed',
+                    child: const Icon(LucideIcons.house, size: 22),
+                  ),
+                ),
+                BottomNavigationBarItem(
+                  icon: Semantics(
+                    label: 'Discover',
+                    child: const Icon(LucideIcons.search, size: 22),
+                  ),
+                ),
+                BottomNavigationBarItem(
+                  icon: _badgedIcon(
+                    LucideIcons.message_circle,
+                    'Messages',
+                    unreadMessages,
+                    const ValueKey('messages-badge'),
+                    palette,
+                  ),
+                ),
+                BottomNavigationBarItem(
+                  icon: _badgedIcon(
+                    LucideIcons.bell,
+                    'Activity',
+                    unreadNotifications,
+                    const ValueKey('activity-badge'),
+                    palette,
+                  ),
+                ),
+                BottomNavigationBarItem(
+                  icon: Semantics(
+                    label: 'Profile',
+                    child: const Icon(LucideIcons.user, size: 22),
+                  ),
+                ),
+              ],
+            ),
+            tabBuilder: (context, index) => _buildTab(index),
+          );
     return Stack(
       children: [
         scaffold,
