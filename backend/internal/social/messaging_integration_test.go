@@ -107,8 +107,8 @@ func TestMessagingPostgres(t *testing.T) {
 		t.Fatalf("non-participant read: %v", err)
 	}
 
-	const key = "5b1d9398-1249-41cc-aaec-51f8fc475022"
-	keyed, err := svc.WithDelivery(ctx, alice, key, "text:"+conv.ID)
+	const requestID = "00000000-0000-4000-8000-000000000001"
+	keyed, err := svc.WithDelivery(ctx, alice, requestID, "text:"+conv.ID)
 	must(err)
 	first, err := svc.SendMessage(keyed, alice, conv.ID, "  hello bob  ")
 	must(err)
@@ -117,13 +117,13 @@ func TestMessagingPostgres(t *testing.T) {
 	if _, err = svc.SendMessage(keyed, alice, conv.ID, "hello bob"); !errors.As(err, &receipt) || receipt.ID != first.ID {
 		t.Fatalf("duplicate send: %v / %+v", err, receipt)
 	}
-	if _, err = svc.WithDelivery(ctx, alice, key, "text:"+conv.ID); !errors.As(err, &receipt) || receipt.ID != first.ID {
+	if _, err = svc.WithDelivery(ctx, alice, requestID, "text:"+conv.ID); !errors.As(err, &receipt) || receipt.ID != first.ID {
 		t.Fatalf("lost response replay: %v", err)
 	}
-	if _, err = svc.WithDelivery(ctx, alice, key, "media:"+conv.ID); err != ErrDeliveryConflict {
+	if _, err = svc.WithDelivery(ctx, alice, requestID, "media:"+conv.ID); err != ErrDeliveryConflict {
 		t.Fatalf("wrong destination: %v", err)
 	}
-	_, err = svc.WithDelivery(ctx, bob, key, "text:"+conv.ID)
+	_, err = svc.WithDelivery(ctx, bob, requestID, "text:"+conv.ID)
 	must(err)
 	if first.ID == "" || first.ConversationID != conv.ID || first.SenderID != alice ||
 		first.Body != "hello bob" || !first.IsMine || first.Read || first.CreatedAt.IsZero() {

@@ -15,3 +15,25 @@ mobile/android/app/google-services.json
 *.p12
 *.aab
 *.apk
+
+# Local deployment credentials and database backups
+*.env
+*.env.save
+*.pem
+*.pfx
+*.ppk
+*.key
+*.dump
+*.sql.gz
+*.backup
+*.tfstate*
+.aws/
+fcm-service-account*.json
+*service-account*.json
+*firebase-adminsdk*.json
+google-services.json
+GoogleService-Info.plist
+key.properties
+
+# Unrelated local font license (Zino does not distribute Cinzel)
+/Cinzel.LICENSE.txt
