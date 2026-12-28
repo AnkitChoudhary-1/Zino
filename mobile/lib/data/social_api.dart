@@ -8,12 +8,14 @@ import 'apis/profile_api.dart';
 import 'apis/stories_api.dart';
 import 'auth_api.dart';
 import 'local/repo_cache.dart';
+import 'outbox.dart';
 import 'models/message_models.dart';
 import 'models/social_models.dart';
 import 'repositories/feed_repository.dart';
 import 'repositories/profile_repository.dart';
 
 export 'api_transport.dart';
+export 'outbox.dart';
 export 'apis/devices_api.dart';
 export 'apis/feed_api.dart';
 export 'apis/messages_api.dart';
@@ -43,6 +45,7 @@ class SocialApi {
   final AuthApi auth;
   final ApiTransport transport;
   final RepoCache cache;
+  late final Outbox outbox = Outbox(transport);
 
   late final FeedApi feedApi;
   late final MessagesApi messagesApi;
@@ -53,9 +56,10 @@ class SocialApi {
   late final ProfileRepository profileRepository;
 
   // Cached reads (delegated to repositories)
-  Future<PostPage> loadExplore({String? cursor}) =>
-      feedRepository.loadExplore(cursor: cursor);
-  Future<List<PostItem>> cachedExplore() => feedRepository.cachedExplore();
+  Future<PostPage> loadFeed(FeedScope scope, {String? cursor}) =>
+      feedRepository.load(scope, cursor: cursor);
+  Future<List<PostItem>> cachedFeed(FeedScope scope) =>
+      feedRepository.cached(scope);
   Future<ProfileSnapshot> loadProfile(String? username) =>
       profileRepository.loadProfile(username);
   Future<ProfileSnapshot?> cachedProfile(String? username) =>
@@ -71,6 +75,20 @@ class SocialApi {
 
   // Profile
   Future<UserProfile> me() => profileApi.me();
+  Future<UserSearchPage> suggestUsers() => profileApi.suggestUsers();
+  Future<Uint8List> exportAccount() => profileApi.exportAccount();
+  Future<void> deleteAccount(String password) async {
+    await profileApi.deleteAccount(password);
+    clearImageCache();
+    try {
+      await Future.wait(
+          [auth.sessions.clearAll(), clearCache(), outbox.stop(clear: true)]);
+    } catch (_) {
+      // The server already deleted the account. Never offer a second delete.
+      throw const SessionExpired();
+    }
+  }
+
   Future<UserProfile> profile(String username) => profileApi.profile(username);
   Future<UserProfile> updateProfile({
     String? username,
@@ -141,7 +159,7 @@ class SocialApi {
         filename: filename,
         caption: caption,
       );
-  Future<PostItem> createPostMultiple({
+  Future<PostItem?> createPostMultiple({
     required List<({List<int> bytes, String filename})> images,
     required String caption,
     bool commentsDisabled = false,
@@ -155,6 +173,7 @@ class SocialApi {
     void Function(int sent, int total)? onProgress,
   }) =>
       feedApi.createPostMultiple(
+        outbox: outbox,
         images: images,
         caption: caption,
         commentsDisabled: commentsDisabled,
@@ -237,24 +256,37 @@ class SocialApi {
     String? replyToId,
   }) =>
       messagesApi.sendMessage(conversationId, body, replyToId: replyToId);
-  Future<MessageItem> sendMediaMessage(
+  Future<MessageItem?> sendMediaMessage(
     String conversationId, {
     required Uint8List imageBytes,
     required String filename,
     String caption = '',
     String? replyToId,
     String? kind,
-  }) =>
-      messagesApi.sendMediaMessage(
-        conversationId,
-        imageBytes: imageBytes,
-        filename: filename,
-        caption: caption,
-        replyToId: replyToId,
-        kind: kind,
-      );
-  Future<MessageItem> forwardMessage(
-          String messageId, String conversationId) =>
+  }) async {
+    if (outbox.enabled) {
+      await outbox.enqueue(
+          DeliveryKind.media,
+          {
+            if (caption.isNotEmpty) 'caption': caption,
+            if (replyToId != null) 'reply_to_id': replyToId,
+            if (kind != null) 'kind': kind,
+          },
+          conversation: conversationId,
+          files: [(bytes: imageBytes, filename: filename)]);
+      return null;
+    }
+    return messagesApi.sendMediaMessage(
+      conversationId,
+      imageBytes: imageBytes,
+      filename: filename,
+      caption: caption,
+      replyToId: replyToId,
+      kind: kind,
+    );
+  }
+
+  Future<MessageItem> forwardMessage(String messageId, String conversationId) =>
       messagesApi.forwardMessage(messageId, conversationId);
   Future<Uint8List> messageMedia(String messageId) =>
       messagesApi.messageMedia(messageId);
@@ -283,26 +315,32 @@ class SocialApi {
       devicesApi.unregisterDevice(token);
   Future<Map<String, bool>> notificationPrefs() =>
       devicesApi.notificationPrefs();
-  Future<Map<String, bool>> updateNotificationPrefs(
-          Map<String, bool> patch) =>
+  Future<Map<String, bool>> updateNotificationPrefs(Map<String, bool> patch) =>
       devicesApi.updateNotificationPrefs(patch);
 
   // Stories
   Future<List<StoryGroup>> storyTray() => storiesApi.storyTray();
   Future<List<StoryItem>> userStories(String userId) =>
       storiesApi.userStories(userId);
-  Future<StoryItem> createStory({
+  Future<StoryItem?> createStory({
     required List<int> bytes,
     required String filename,
     String caption = '',
     void Function(int sent, int total)? onProgress,
-  }) =>
-      storiesApi.createStory(
-        bytes: bytes,
-        filename: filename,
-        caption: caption,
-        onProgress: onProgress,
-      );
+  }) async {
+    if (outbox.enabled) {
+      await outbox.enqueue(DeliveryKind.story, {'caption': caption},
+          files: [(bytes: bytes, filename: filename)]);
+      return null;
+    }
+    return storiesApi.createStory(
+      bytes: bytes,
+      filename: filename,
+      caption: caption,
+      onProgress: onProgress,
+    );
+  }
+
   Future<void> markStoryViewed(String storyId) =>
       storiesApi.markStoryViewed(storyId);
   Future<void> reactToStory(String storyId, String emoji) =>

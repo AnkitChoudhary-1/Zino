@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import '../../data/auth_api.dart';
@@ -36,7 +38,9 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   bool searching = false;
   String notice = '';
   List<UserProfile> users = [];
-  final Set<String> followed = {};
+  final busyUsers = <String>{};
+  int searchVersion = 0;
+  Timer? debounce;
 
   @override
   void initState() {
@@ -46,11 +50,13 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
           ? ''
           : widget.initialProfile.username,
     );
-    displayName = TextEditingController(text: widget.initialProfile.displayName);
+    displayName =
+        TextEditingController(text: widget.initialProfile.displayName);
   }
 
   @override
   void dispose() {
+    debounce?.cancel();
     username.dispose();
     displayName.dispose();
     searchController.dispose();
@@ -64,42 +70,77 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     return '$y-$m-$d';
   }
 
-  Future<void> _search(String q) async {
-    final query = q.trim();
+  void _search(String value) {
+    debounce?.cancel();
+    final version = ++searchVersion;
+    final query = value.trim();
+    setState(() {
+      searching = true;
+      notice = '';
+    });
     if (query.isEmpty) {
-      setState(() => users = []);
-      return;
+      _loadPeople(query, version);
+    } else {
+      debounce = Timer(
+          const Duration(milliseconds: 300), () => _loadPeople(query, version));
     }
-    setState(() => searching = true);
+  }
+
+  Future<void> _loadPeople(String query, int version) async {
     try {
-      final page = await widget.api.searchUsers(query);
-      if (!mounted) return;
+      final page = query.isEmpty
+          ? await widget.api.suggestUsers()
+          : await widget.api.searchUsers(query);
+      if (!mounted || version != searchVersion) return;
       setState(() {
         users = page.users.where((u) => !u.isMe).toList();
         searching = false;
       });
+    } on SessionExpired {
+      if (mounted) widget.onSessionExpired();
     } catch (_) {
-      if (mounted) setState(() => searching = false);
+      if (!mounted || version != searchVersion) return;
+      setState(() {
+        searching = false;
+        users = [];
+        notice = 'Could not load people. Try searching again.';
+      });
     }
   }
 
   Future<void> _toggleFollow(UserProfile user) async {
-    final isFollowing = followed.contains(user.username);
+    final remove = user.isFollowing || user.followRequested;
+    if (busyUsers.contains(user.userId)) return;
     setState(() {
-      if (isFollowing) {
-        followed.remove(user.username);
-      } else {
-        followed.add(user.username);
-      }
+      busyUsers.add(user.userId);
+      notice = '';
     });
     try {
-      if (isFollowing) {
+      if (remove) {
         await widget.api.unfollow(user.username);
       } else {
         await widget.api.follow(user.username);
       }
+      if (!mounted) return;
+      setState(() {
+        users = [
+          for (final item in users)
+            if (item.userId == user.userId)
+              item.copyWith(
+                  isFollowing: !remove && !user.isPrivate,
+                  followRequested: !remove && user.isPrivate)
+            else
+              item,
+        ];
+      });
+    } on SessionExpired {
+      if (mounted) widget.onSessionExpired();
     } catch (_) {
-      // Best effort during onboarding.
+      if (mounted) {
+        setState(() => notice = 'Could not update follow status. Try again.');
+      }
+    } finally {
+      if (mounted) setState(() => busyUsers.remove(user.userId));
     }
   }
 
@@ -121,7 +162,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
         return;
       }
       setState(() => step = 2);
-      _search('a');
+      _search(searchController.text);
       return;
     }
     setState(() => saving = true);
@@ -156,7 +197,16 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
         leading: step > 0
             ? CupertinoButton(
                 padding: EdgeInsets.zero,
-                onPressed: saving ? null : () => setState(() => step--),
+                onPressed: saving || busyUsers.isNotEmpty
+                    ? null
+                    : () {
+                        debounce?.cancel();
+                        searchVersion++;
+                        setState(() {
+                          notice = '';
+                          step--;
+                        });
+                      },
                 child: const Icon(LucideIcons.chevron_left,
                     color: ZinoPalette.coral),
               )
@@ -177,9 +227,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                         height: 4,
                         margin: EdgeInsets.only(right: i < 2 ? 6 : 0),
                         decoration: BoxDecoration(
-                          color: i <= step
-                              ? ZinoPalette.coral
-                              : palette.border,
+                          color: i <= step ? ZinoPalette.coral : palette.border,
                           borderRadius: BorderRadius.circular(999),
                         ),
                       ),
@@ -297,111 +345,148 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                               CupertinoSearchTextField(
                                 controller: searchController,
                                 placeholder: 'Search users…',
+                                enabled: !saving && busyUsers.isEmpty,
                                 onChanged: _search,
                               ),
                               const SizedBox(height: 10),
+                              if (searchController.text.trim().isEmpty &&
+                                  users.isNotEmpty &&
+                                  !searching)
+                                Text('Suggested for you',
+                                    style: TextStyle(color: palette.textMuted)),
                               Expanded(
                                 child: searching
                                     ? const Center(
                                         child: CupertinoActivityIndicator())
-                                    : ListView.separated(
-                                        itemCount: users.length,
-                                        separatorBuilder: (_, __) => Container(
-                                            height: 0.6,
-                                            color: palette.border),
-                                        itemBuilder: (ctx, i) {
-                                          final u = users[i];
-                                          final isF =
-                                              followed.contains(u.username);
-                                          return Padding(
-                                            padding: const EdgeInsets.symmetric(
-                                                vertical: 9),
-                                            child: Row(
-                                              children: [
-                                                UserAvatar(
-                                                  username: u.username,
-                                                  avatarUrl: u.avatarUrl,
-                                                  radius: 20,
-                                                ),
-                                                const SizedBox(width: 10),
-                                                Expanded(
-                                                  child: Column(
-                                                    crossAxisAlignment:
-                                                        CrossAxisAlignment
-                                                            .start,
-                                                    children: [
-                                                      Row(
+                                    : users.isEmpty
+                                        ? Center(
+                                            child: Text(
+                                                searchController.text
+                                                        .trim()
+                                                        .isEmpty
+                                                    ? 'Search by name or find people later in Discover.'
+                                                    : 'No matches. Try another name.',
+                                                style: TextStyle(
+                                                    color: palette.textMuted),
+                                                textAlign: TextAlign.center))
+                                        : ListView.separated(
+                                            itemCount: users.length,
+                                            separatorBuilder: (_, __) =>
+                                                Container(
+                                                    height: 0.6,
+                                                    color: palette.border),
+                                            itemBuilder: (ctx, i) {
+                                              final u = users[i];
+                                              final isF = u.isFollowing ||
+                                                  u.followRequested;
+                                              return Padding(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                        vertical: 9),
+                                                child: Row(
+                                                  children: [
+                                                    UserAvatar(
+                                                      username: u.username,
+                                                      avatarUrl: u.avatarUrl,
+                                                      radius: 20,
+                                                    ),
+                                                    const SizedBox(width: 10),
+                                                    Expanded(
+                                                      child: Column(
+                                                        crossAxisAlignment:
+                                                            CrossAxisAlignment
+                                                                .start,
                                                         children: [
-                                                          Flexible(
-                                                            child: Text(
-                                                              u.displayName
-                                                                      .isEmpty
-                                                                  ? '@${u.username}'
-                                                                  : u.displayName,
-                                                              maxLines: 1,
-                                                              overflow:
-                                                                  TextOverflow
-                                                                      .ellipsis,
+                                                          Row(
+                                                            children: [
+                                                              Flexible(
+                                                                child: Text(
+                                                                  u.displayName
+                                                                          .isEmpty
+                                                                      ? '@${u.username}'
+                                                                      : u.displayName,
+                                                                  maxLines: 1,
+                                                                  overflow:
+                                                                      TextOverflow
+                                                                          .ellipsis,
+                                                                  style:
+                                                                      TextStyle(
+                                                                    fontWeight:
+                                                                        FontWeight
+                                                                            .w700,
+                                                                    color: palette
+                                                                        .text,
+                                                                  ),
+                                                                ),
+                                                              ),
+                                                              if (u
+                                                                  .isVerified) ...[
+                                                                const SizedBox(
+                                                                    width: 4),
+                                                                const VerifiedBadge(
+                                                                    size: 14),
+                                                              ],
+                                                            ],
+                                                          ),
+                                                          Text(
+                                                            '@${u.username}',
+                                                            style: TextStyle(
+                                                              fontSize: 12,
+                                                              color: palette
+                                                                  .textMuted,
+                                                            ),
+                                                          ),
+                                                        ],
+                                                      ),
+                                                    ),
+                                                    CupertinoButton(
+                                                      padding: const EdgeInsets
+                                                          .symmetric(
+                                                          horizontal: 14,
+                                                          vertical: 6),
+                                                      minimumSize: Size.zero,
+                                                      color: isF
+                                                          ? palette
+                                                              .surfaceSubtle
+                                                          : ZinoPalette.coral,
+                                                      borderRadius:
+                                                          BorderRadius.circular(
+                                                              999),
+                                                      onPressed: saving ||
+                                                              busyUsers
+                                                                  .contains(
+                                                                      u.userId)
+                                                          ? null
+                                                          : () =>
+                                                              _toggleFollow(u),
+                                                      child: busyUsers.contains(
+                                                              u.userId)
+                                                          ? const CupertinoActivityIndicator(
+                                                              radius: 8)
+                                                          : Text(
+                                                              u.followRequested
+                                                                  ? 'Requested'
+                                                                  : isF
+                                                                      ? 'Following'
+                                                                      : 'Follow',
                                                               style: TextStyle(
+                                                                fontSize: 12.5,
                                                                 fontWeight:
                                                                     FontWeight
                                                                         .w700,
-                                                                color: palette
-                                                                    .text,
+                                                                color: isF
+                                                                    ? palette
+                                                                        .text
+                                                                    : CupertinoColors
+                                                                        .white,
                                                               ),
                                                             ),
-                                                          ),
-                                                          if (u.isVerified) ...[
-                                                            const SizedBox(
-                                                                width: 4),
-                                                            const VerifiedBadge(
-                                                                size: 14),
-                                                          ],
-                                                        ],
-                                                      ),
-                                                      Text(
-                                                        '@${u.username}',
-                                                        style: TextStyle(
-                                                          fontSize: 12,
-                                                          color:
-                                                              palette.textMuted,
-                                                        ),
-                                                      ),
-                                                    ],
-                                                  ),
-                                                ),
-                                                CupertinoButton(
-                                                  padding: const EdgeInsets
-                                                      .symmetric(
-                                                      horizontal: 14,
-                                                      vertical: 6),
-                                                  minimumSize: Size.zero,
-                                                  color: isF
-                                                      ? palette.surfaceSubtle
-                                                      : ZinoPalette.coral,
-                                                  borderRadius:
-                                                      BorderRadius.circular(
-                                                          999),
-                                                  onPressed: () =>
-                                                      _toggleFollow(u),
-                                                  child: Text(
-                                                    isF ? 'Following' : 'Follow',
-                                                    style: TextStyle(
-                                                      fontSize: 12.5,
-                                                      fontWeight:
-                                                          FontWeight.w700,
-                                                      color: isF
-                                                          ? palette.text
-                                                          : CupertinoColors
-                                                              .white,
                                                     ),
-                                                  ),
+                                                  ],
                                                 ),
-                                              ],
-                                            ),
-                                          );
-                                        },
-                                      ),
+                                              );
+                                            },
+                                          ),
                               ),
                             ],
                           ),
@@ -410,7 +495,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
               CupertinoButton(
                 color: ZinoPalette.coral,
                 borderRadius: BorderRadius.circular(14),
-                onPressed: saving ? null : _next,
+                onPressed: saving || busyUsers.isNotEmpty ? null : _next,
                 child: saving
                     ? const CupertinoActivityIndicator(
                         color: CupertinoColors.white)

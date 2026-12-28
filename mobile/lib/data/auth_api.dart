@@ -32,7 +32,7 @@ class AuthApi {
       throw const AuthException('Too many attempts. Please try again later.');
     }
     if (response.statusCode >= 500) {
-      throw const AuthException('Service unavailable. Please try again later.');
+      throw const ServiceUnavailable();
     }
     return response;
   }
@@ -49,9 +49,11 @@ class AuthApi {
 
   Future<http.Response> authorizedRequest(String method, String path,
       {Map<String, String>? headers,
+      bool Function()? canSend,
       List<int>? bodyBytes,
       Duration timeout = const Duration(seconds: 16)}) {
     return _authorizedSend((access) {
+      if (canSend != null && !canSend()) throw const SessionExpired();
       final request = http.Request(method, baseUri.resolve(path))
         ..followRedirects = false;
       request.headers['Accept'] = 'application/json';
@@ -92,15 +94,19 @@ class AuthApi {
     required Map<String, String> fields,
     required String fileField,
     required List<({List<int> bytes, String filename})> files,
+    List<http.MultipartFile> Function()? openFiles,
+    bool Function()? canSend,
     void Function(int sent, int total)? onProgress,
     Duration timeout = const Duration(minutes: 10),
   }) {
     return _authorizedSend((access) {
+      if (canSend != null && !canSend()) throw const SessionExpired();
       final request = http.MultipartRequest(method, baseUri.resolve(path))
         ..followRedirects = false;
       request.headers['Accept'] = 'application/json';
       if (access != null) request.headers['Authorization'] = 'Bearer $access';
       request.fields.addAll(fields);
+      if (openFiles != null) request.files.addAll(openFiles());
       for (final file in files) {
         request.files.add(http.MultipartFile.fromBytes(
           fileField,
@@ -118,18 +124,30 @@ class AuthApi {
     final previous = await sessions.readAccessToken();
     if (previous != null) {
       final response = await _perform(build(previous), timeout);
-      if (response.statusCode != 401) return response;
+      if (!_needsRefresh(response)) return response;
     }
     final latest = await sessions.readAccessToken();
     final access = latest != null && latest != previous
         ? latest
         : await refreshAccessToken();
     final retry = await _perform(build(access), timeout);
-    if (retry.statusCode == 401) {
+    if (_needsRefresh(retry)) {
       await sessions.clearAll();
       throw const SessionExpired();
     }
     return retry;
+  }
+
+  // DELETE /v1/me also uses 401 for an incorrect confirmation password.
+  // Retrying that request would spend another attempt and sign the user out.
+  bool _needsRefresh(http.Response response) {
+    if (response.statusCode != 401) return false;
+    try {
+      final body = jsonDecode(response.body);
+      return body is! Map || body['error'] != 'invalid_credentials';
+    } on FormatException {
+      return true;
+    }
   }
 
   Future<void> login(String email, String password) async {
@@ -271,6 +289,11 @@ class AuthApi {
     await sessions.writeRefreshToken(refresh);
     await sessions.writeAccessToken(access);
   }
+}
+
+class ServiceUnavailable extends AuthException {
+  const ServiceUnavailable()
+      : super('Service unavailable. Please try again later.');
 }
 
 class SessionExpired extends AuthException {

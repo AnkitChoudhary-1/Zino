@@ -29,10 +29,13 @@ Authentication and the social core are implemented:
 - Comment likes, clickable `@mentions` and `#hashtags`, and `@mention` autocomplete across comments, DMs, and post captions
 - Real-time notifications (SSE live banners + Firebase Cloud Messaging off-app push) with **notification edit/delete sync** (data-only FCM updates active DM notifications silently on edit and cancels them on unsend)
 - Active Status (live green dot + persisted `last_active_at`) with reciprocal **Show Active Status** privacy toggle in Profile settings
-- Rich Instagram-style DMs: instant SSE message delivery, animated typing indicator, swipe-to-reply with haptic threshold, custom Zino hold menu (wink-bubble reactions, spotlight clone, quick grid), reply jump with highlight, `"New messages"` unread divider, photo, **video, and voice DMs** (up to 25 MB for video), in-conversation search, and message forwarding with a coral brand-colored sheet
+- Rich Instagram-style DMs: instant SSE message delivery, animated typing indicator, swipe-to-reply with haptic threshold, custom Zino hold menu (wink-bubble reactions, spotlight clone, quick grid), reply jump with highlight, `"New messages"` unread divider, photo, **video, and voice DMs** (up to 500 MiB for video), in-conversation search, and message forwarding with a coral brand-colored sheet
+- Outbox for text and media DMs, posts and stories. Upload progress, retry and removal are available from the feed or Messages. See [Offline sending](#offline-sending) for rollout requirements.
 - Post details, authenticated post image retrieval, and paginated liker lists
 - Idempotent post likes, like/comment counts on every post, and comments and replies (1–1,000 characters) with keyset pagination and owner-only deletion
-- Following feed (self plus followed accounts) and global Explore feed ordered newest first with keyset cursor pagination
+- Home opens on Following (your posts and accounts you follow). Switch to Explore for recent posts across Zino. Both feeds use newest-first cursor pagination and separate per-account caches.
+- Onboarding and Discover suggest public profiles based on shared connections and recent public posts. You can also search for people by name.
+- **Profile → Account and data** lets you export a JSON file or permanently delete your account after entering your password and confirming.
 - In-app notifications for likes, comments, and new follows, with unread counts, mark-one/mark-all read, and cleanup when likes, follows, comments, or posts are removed
 - One-to-one private text messaging: idempotent conversation creation by username, inbox ordered by latest message with unread counts, chronological history with older-message keyset pagination, read receipts, and block-aware thread deletion
 - Private S3 media bucket: post, DM, story, and carousel media stream through the authenticated, visibility-checked API; avatars use 24-hour presigned URLs
@@ -44,6 +47,14 @@ Authentication and the social core are implemented:
 - Token-protected operator admin dashboard (`/admin`) and JSON API for overview metrics, user lookup, manual verification, and recent activity
 
 Validation passes with `go test ./...`, `go vet ./...`, `flutter analyze`, and `flutter test`. PostgreSQL integration tests pass against a disposable PostgreSQL 17 instance with `TEST_DATABASE_URL` set.
+
+### Offline sending
+
+Deploy the API with migrations 024 and 025 first. The client enables the outbox when `GET /v1/me` returns `delivery_version: 1`. Older servers keep the original single-attempt POST behavior. New users still need a connection to sign in, restore a session or start a new conversation.
+
+While signed in, you can queue up to 50 items. The Android app stores the queue across restarts; the web app keeps it in the current tab. Uploads continue when switching screens. Android can suspend delivery when the app is backgrounded. Reopening the app resumes pending items after authentication. Interrupted uploads restart from the beginning. Network errors and 5xx responses retry with exponential backoff from two seconds to five minutes. Rejected items require a manual retry or removal. Items in a conversation stay in order. Pending items expire after 48 hours and signing out clears the queue.
+
+For each new item, generate a fresh UUID and use `PUT` with the original POST payload at `/v1/posts/requests/{uuid}`, `/v1/stories/requests/{uuid}`, `/v1/conversations/{id}/messages/requests/{uuid}` or `/v1/conversations/{id}/media/requests/{uuid}`. Reuse that UUID only to retry the same item. The first write returns `201` with the created object. Retries return `200` with `{"id":"…","replayed":true}`. The first committed payload wins. Reusing a UUID for another destination returns `409`. Receipts are scoped to the sender and pruned hourly after seven days.
 
 ### Social API
 
@@ -68,6 +79,7 @@ All `/v1` endpoints require `Authorization: Bearer <access_token>` unless noted;
 | `GET` | `/v1/explore?limit=&cursor=` | Recent visible posts from all accounts |
 | `GET` | `/v1/bookmarks?limit=&cursor=` | Current user's visible saved posts |
 | `GET` | `/v1/search/users?q=&limit=&cursor=` | Search users by username or display name (1–50 character query) |
+| `GET` | `/v1/suggestions/users` | Up to 12 active, onboarded public accounts with verified email, excluding yourself, existing follows, pending requests and blocks in either direction. Ranked by shared connections, latest public post, then profile creation time. Limited to 60 requests per 15 minutes per user. |
 | `GET` | `/v1/notifications?limit=&cursor=` | Activity notifications newest first with actor, visible post thumbnail, and comment preview |
 | `GET` | `/v1/notifications/unread-count` | Unread notification count (`{"count": n}`) |
 | `POST` | `/v1/notifications/read` | Mark one notification read (`{"id": "..."}`) or all read with an empty body (`204`) |
@@ -80,7 +92,7 @@ All `/v1` endpoints require `Authorization: Bearer <access_token>` unless noted;
 | `GET` | `/v1/conversations/{id}/messages?limit=&cursor=` | Message history newest first with keyset pagination, replies, reactions, and media metadata |
 | `GET` | `/v1/conversations/{id}/search?q=` | Search the caller's message history in a conversation (up to 30 results) |
 | `POST` | `/v1/conversations/{id}/messages` | Send a message (`{"body": "...", "reply_to_id": "..."}`, 1–2,000 characters) |
-| `POST` | `/v1/conversations/{id}/media` | Upload a photo, video, or voice message DM (`multipart/form-data`: field `media` or `image`, optional `kind=audio`, `caption`, `reply_to_id`; up to 25 MB) |
+| `POST` | `/v1/conversations/{id}/media` | Upload a photo, video, or voice message DM (`multipart/form-data`: field `media` or `image`, optional `kind=audio`, `caption`, `reply_to_id`; up to 500 MiB for video) |
 | `GET` | `/v1/messages/{id}/media` | Authenticated, participant-checked photo, video, or audio DM bytes (`private, no-store`) |
 | `PATCH` | `/v1/messages/{id}` | Sender-only edit for text messages within 15 minutes (`{"body": "..."}`; updates active FCM notification) |
 | `DELETE` | `/v1/messages/{id}` | Sender-only unsend (clears body/media, removes S3 object, and cancels active FCM notification) |
@@ -166,7 +178,7 @@ Email was switched from Resend's testing sender because Resend rejects free publ
   - `internal/httpapi/` — HTTP routes, middleware, handlers, and request/response mapping
   - `internal/realtime/` — in-process SSE hub with PostgreSQL `LISTEN`/`NOTIFY` fan-out
   - `internal/social/`, `internal/auth/`, `internal/media/`, `internal/push/`, `internal/db/` — domain services and integrations (posts, profiles, messaging, stories, shares, admin, auth, media, push)
-  - `migrations/` — SQL migrations embedded into the binary (`001`–`023`)
+  - `migrations/` — SQL migrations embedded into the binary (`001`–`025`)
   - `scripts/` — disposable-database benchmark helpers
 - `mobile/` — Flutter Cupertino app
   - `lib/app/` — app shell and theme wiring

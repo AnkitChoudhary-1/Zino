@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:cupertino_ui/cupertino_ui.dart';
@@ -9,6 +10,8 @@ import 'package:social_app/data/auth_api.dart';
 import 'package:social_app/data/local/repo_cache.dart';
 import 'package:social_app/data/local/session_store.dart';
 import 'package:social_app/data/social_api.dart';
+import 'package:social_app/features/auth/onboarding_screen.dart';
+import 'package:social_app/features/profile/account_data_screen.dart';
 import 'package:social_app/features/chat/chat_screen.dart';
 import 'package:social_app/features/feed/comments_screen.dart';
 import 'package:social_app/features/feed/create_post_screen.dart';
@@ -48,6 +51,117 @@ void main() {
   setUp(() async {
     await RepoCache.instance.clearAll();
   });
+  testWidgets(
+      'account deletion requires confirmation and keeps a wrong password retryable',
+      (t) async {
+    final store = MemoryStore()
+      ..access = 'a'
+      ..refresh = 'r';
+    final attempts = <String>[];
+    var signedOut = false;
+    final api = SocialApi(AuthApi(
+      baseUri: Uri.https('example.test'),
+      sessions: store,
+      client: MockClient((r) async {
+        expect(r.method, 'DELETE');
+        expect(r.url.path, '/v1/me');
+        attempts.add(jsonDecode(r.body)['password'] as String);
+        return attempts.length == 1
+            ? http.Response('{"error":"invalid_credentials"}', 401)
+            : http.Response('', 204);
+      }),
+    ));
+    api.cache.setActiveUser('one');
+    await t.pumpWidget(CupertinoApp(
+        home: AccountDataScreen(
+      api: api,
+      username: 'alice',
+      onSignedOut: () => signedOut = true,
+    )));
+    await t.enterText(find.byType(CupertinoTextField), 'wrong');
+    await t.tap(find.text('Delete my account'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Cancel'));
+    await t.pumpAndSettle();
+    expect(attempts, isEmpty);
+    for (final value in ['wrong', ' correct ']) {
+      await t.enterText(find.byType(CupertinoTextField), value);
+      await t.tap(find.text('Delete my account'));
+      await t.pumpAndSettle();
+      expect(find.text('Delete @alice?'), findsOneWidget);
+      await t.tap(find.text('Permanently delete'));
+      await t.pumpAndSettle();
+      if (value == 'wrong') {
+        expect(find.textContaining('Incorrect password'), findsOneWidget);
+        expect(attempts, ['wrong']);
+        expect(store.access, 'a');
+        expect(signedOut, isFalse);
+      }
+    }
+    expect(attempts, ['wrong', ' correct ']);
+    expect(signedOut, isTrue);
+    expect(store.access, isNull);
+    expect(store.refresh, isNull);
+    expect(api.cache.activeUserId, isEmpty);
+  });
+
+  testWidgets(
+      'onboarding uses suggestions, retries failed follows and reflects private requests',
+      (t) async {
+    var attempts = 0;
+    final queries = <String?>[];
+    final api = SocialApi(AuthApi(
+      baseUri: Uri.https('example.test'),
+      sessions: MemoryStore()..access = 'a',
+      client: MockClient((r) async {
+        if (r.url.path == '/v1/suggestions/users') {
+          return http.Response(
+              '{"users":[{"user_id":"1","username":"zoe","display_name":"Zoe"}]}',
+              200);
+        }
+        if (r.url.path == '/v1/search/users') {
+          queries.add(r.url.queryParameters['q']);
+          return http.Response(
+              '{"users":[{"user_id":"2","username":"bob","is_private":true}]}',
+              200);
+        }
+        if (r.method == 'POST') {
+          attempts++;
+          if (attempts == 1) return http.Response('{}', 500);
+          return http.Response('', 204);
+        }
+        return http.Response('{}', 404);
+      }),
+    ));
+    await t.pumpWidget(CupertinoApp(
+        home: OnboardingScreen(
+      api: api,
+      initialProfile:
+          UserProfile.fromJson({'username': 'alice', 'display_name': 'Alice'}),
+      onFinished: () {},
+      onSessionExpired: () {},
+    )));
+    for (var i = 0; i < 2; i++) {
+      await t.tap(find.text('Continue'));
+      await t.pumpAndSettle();
+    }
+    expect(queries, isEmpty);
+    expect(find.text('@zoe'), findsOneWidget);
+    await t.tap(find.text('Follow'));
+    await t.pumpAndSettle();
+    expect(find.textContaining('Could not update'), findsOneWidget);
+    await t.tap(find.text('Follow'));
+    await t.pumpAndSettle();
+    expect(find.text('Following'), findsOneWidget);
+    await t.enterText(find.byType(CupertinoSearchTextField), 'bob');
+    await t.pump(const Duration(milliseconds: 350));
+    await t.pumpAndSettle();
+    expect(queries, ['bob']);
+    await t.tap(find.text('Follow'));
+    await t.pumpAndSettle();
+    expect(find.text('Requested'), findsOneWidget);
+  });
+
   test('feed retries after refreshing and parses posts', () async {
     final store = MemoryStore()
       ..access = 'old'
@@ -110,7 +224,9 @@ void main() {
     expect(body, contains('photo.png'));
   });
 
-  test('post details, likes, images and follow requests use authenticated routes', () async {
+  test(
+      'post details, likes, images and follow requests use authenticated routes',
+      () async {
     final store = MemoryStore()
       ..access = 'a'
       ..refresh = 'r';
@@ -271,8 +387,8 @@ void main() {
         }
         if (path == '/v1/me' && r.method == 'GET') {
           return http.Response(
-              jsonEncode(
-                   profile(username: 'me_user', displayName: myDisplayName, isMe: true)),
+              jsonEncode(profile(
+                  username: 'me_user', displayName: myDisplayName, isMe: true)),
               200);
         }
         if (path == '/v1/me' && r.method == 'PATCH') {
@@ -354,13 +470,11 @@ void main() {
               }),
               200);
         }
-        if (r.url.path == '/v1/profiles/alice/follow' &&
-            r.method == 'POST') {
+        if (r.url.path == '/v1/profiles/alice/follow' && r.method == 'POST') {
           requested = true;
           return http.Response('', 204);
         }
-        if (r.url.path == '/v1/profiles/alice/follow' &&
-            r.method == 'DELETE') {
+        if (r.url.path == '/v1/profiles/alice/follow' && r.method == 'DELETE') {
           requested = false;
           return http.Response('', 204);
         }
@@ -368,15 +482,14 @@ void main() {
       }),
     ));
     await t.pumpWidget(CupertinoApp(
-      home: ProfileScreen(
-          api: api, username: 'alice', onSessionExpired: () {}),
+      home: ProfileScreen(api: api, username: 'alice', onSessionExpired: () {}),
     ));
     await t.pumpAndSettle();
     expect(find.text('This account is private. Follow to request access.'),
         findsOneWidget);
     expect(find.text('Follow'), findsOneWidget);
-    expect(calls.where((r) => r.url.path == '/v1/profiles/alice/posts'),
-        isEmpty);
+    expect(
+        calls.where((r) => r.url.path == '/v1/profiles/alice/posts'), isEmpty);
 
     await t.tap(find.text('Follow'));
     await t.pumpAndSettle();
@@ -388,12 +501,12 @@ void main() {
     expect(find.text('Follow'), findsOneWidget);
     expect(
         calls.any((r) =>
-            r.method == 'DELETE' &&
-            r.url.path == '/v1/profiles/alice/follow'),
+            r.method == 'DELETE' && r.url.path == '/v1/profiles/alice/follow'),
         isTrue);
   });
 
-  testWidgets('post detail edits caption, opens likers and streams photo', (t) async {
+  testWidgets('post detail edits caption, opens likers and streams photo',
+      (t) async {
     t.view.physicalSize = const Size(400, 900);
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.resetPhysicalSize);
@@ -431,8 +544,8 @@ void main() {
           return http.Response(jsonEncode(post()), 200);
         }
         if (path == '/v1/posts/p1' && r.method == 'PATCH') {
-          caption = (jsonDecode(r.body) as Map<String, dynamic>)['caption']
-              as String;
+          caption =
+              (jsonDecode(r.body) as Map<String, dynamic>)['caption'] as String;
           return http.Response(jsonEncode(post()), 200);
         }
         if (path == '/v1/posts/p1/image') {
@@ -475,8 +588,7 @@ void main() {
       }),
     ));
     await t.pumpWidget(CupertinoApp(
-      home: PostDetailScreen(
-          api: api, postId: 'p1', onSessionExpired: () {}),
+      home: PostDetailScreen(api: api, postId: 'p1', onSessionExpired: () {}),
     ));
     await t.pumpAndSettle();
     expect(find.textContaining('old caption'), findsOneWidget);
@@ -496,16 +608,19 @@ void main() {
     await t.pumpAndSettle();
     expect(find.textContaining('new caption'), findsOneWidget);
     expect(find.textContaining('old caption'), findsNothing);
-    final patch = calls.lastWhere(
-        (r) => r.method == 'PATCH' && r.url.path == '/v1/posts/p1');
+    final patch = calls
+        .lastWhere((r) => r.method == 'PATCH' && r.url.path == '/v1/posts/p1');
     expect(jsonDecode(patch.body), {'caption': 'new caption'});
 
     await t.ensureVisible(find.textContaining('View likes'));
     await t.tap(find.textContaining('View likes'));
     await t.pumpAndSettle();
     expect(find.text('@bob_1'), findsOneWidget);
-    expect(calls.any((r) => r.url.path == '/v1/posts/p1/likes' &&
-        r.headers['Authorization'] == 'Bearer a'), isTrue);
+    expect(
+        calls.any((r) =>
+            r.url.path == '/v1/posts/p1/likes' &&
+            r.headers['Authorization'] == 'Bearer a'),
+        isTrue);
   });
 
   testWidgets('follow requests accept and decline', (t) async {
@@ -566,8 +681,7 @@ void main() {
     expect(find.text('@carol_1'), findsOneWidget);
     expect(
         calls.any((r) =>
-            r.method == 'POST' &&
-            r.url.path == '/v1/follow-requests/bob'),
+            r.method == 'POST' && r.url.path == '/v1/follow-requests/bob'),
         isTrue);
 
     await t.tap(find.byKey(const ValueKey('decline-request-carol_1')));
@@ -576,8 +690,7 @@ void main() {
     expect(find.text('No pending follow requests.'), findsOneWidget);
     expect(
         calls.any((r) =>
-            r.method == 'DELETE' &&
-            r.url.path == '/v1/follow-requests/carol'),
+            r.method == 'DELETE' && r.url.path == '/v1/follow-requests/carol'),
         isTrue);
   });
 
@@ -597,11 +710,7 @@ void main() {
         'post_id': 'p1',
         'body': 'first!',
         'created_at': '2026-12-22T10:05:00Z',
-        'author': {
-          'user_id': 'u2',
-          'username': 'bob',
-          'display_name': 'Bob'
-        },
+        'author': {'user_id': 'u2', 'username': 'bob', 'display_name': 'Bob'},
         'is_mine': false,
       }
     ];
@@ -625,8 +734,12 @@ void main() {
       client: MockClient((r) async {
         calls.add(r);
         final path = r.url.path;
-        if (path == '/v1/explore') {
-          return http.Response(jsonEncode({'posts': [post()]}), 200);
+        if (path == '/v1/feed') {
+          return http.Response(
+              jsonEncode({
+                'posts': [post()]
+              }),
+              200);
         }
         if (path == '/v1/posts/p1/like' && r.method == 'POST') {
           liked = true;
@@ -674,14 +787,17 @@ void main() {
     await t.tap(find.byKey(const ValueKey('like-p1')));
     await t.pumpAndSettle();
     expect(find.text('3'), findsOneWidget);
-    expect(calls.any((r) => r.method == 'POST' && r.url.path == '/v1/posts/p1/like'),
+    expect(
+        calls.any(
+            (r) => r.method == 'POST' && r.url.path == '/v1/posts/p1/like'),
         isTrue);
 
     await t.tap(find.byKey(const ValueKey('like-p1')));
     await t.pumpAndSettle();
     expect(find.text('2'), findsOneWidget);
     expect(
-        calls.any((r) => r.method == 'DELETE' && r.url.path == '/v1/posts/p1/like'),
+        calls.any(
+            (r) => r.method == 'DELETE' && r.url.path == '/v1/posts/p1/like'),
         isTrue);
 
     await t.tap(find.byKey(const ValueKey('comments-p1')));
@@ -694,8 +810,8 @@ void main() {
     await t.tap(find.byKey(const ValueKey('send-comment')));
     await t.pumpAndSettle();
     expect(find.text('hello'), findsOneWidget);
-    final add = calls.lastWhere((r) =>
-        r.method == 'POST' && r.url.path == '/v1/posts/p1/comments');
+    final add = calls.lastWhere(
+        (r) => r.method == 'POST' && r.url.path == '/v1/posts/p1/comments');
     expect(jsonDecode(add.body), {'body': 'hello'});
 
     await t.tap(find.byKey(const ValueKey('delete-comment-c2')));
@@ -774,11 +890,11 @@ void main() {
     await t.enterText(find.byKey(const ValueKey('discover-search')), 'ali');
     await t.pump(const Duration(milliseconds: 400));
     await t.pumpAndSettle();
-    final searchCall =
-        calls.lastWhere((r) => r.url.path == '/v1/search/users');
+    final searchCall = calls.lastWhere((r) => r.url.path == '/v1/search/users');
     expect(searchCall.url.queryParameters['q'], 'ali');
     expect(find.text('@alice_1'), findsOneWidget);
-    expect(find.byKey(const ValueKey('discover-follow-alice_1')), findsOneWidget);
+    expect(
+        find.byKey(const ValueKey('discover-follow-alice_1')), findsOneWidget);
     expect(find.byKey(const ValueKey('discover-follow-me_user')), findsNothing);
 
     await t.tap(find.byKey(const ValueKey('discover-follow-alice_1')));
@@ -858,11 +974,7 @@ void main() {
                       'username': 'alice_1',
                       'display_name': 'Alice'
                     },
-                    'post': {
-                      'id': 'p1',
-                      'image_url': '',
-                      'caption': 'Sunset'
-                    },
+                    'post': {'id': 'p1', 'image_url': '', 'caption': 'Sunset'},
                     'read': readAll,
                     'created_at': '2026-12-22T10:00:00Z',
                   },
@@ -874,11 +986,7 @@ void main() {
                       'username': 'alice_1',
                       'display_name': 'Alice'
                     },
-                    'post': {
-                      'id': 'p1',
-                      'image_url': '',
-                      'caption': 'Sunset'
-                    },
+                    'post': {'id': 'p1', 'image_url': '', 'caption': 'Sunset'},
                     'comment_preview': 'nice shot',
                     'read': readAll,
                     'created_at': '2026-12-22T09:00:00Z',
@@ -944,7 +1052,8 @@ void main() {
     expect(find.text('Alice · commented: “nice shot”'), findsOneWidget);
     expect(find.text('Bob · started following you'), findsOneWidget);
     expect(unreadChanges.last, 3);
-    expect(find.byKey(const ValueKey('notifications-mark-all')), findsOneWidget);
+    expect(
+        find.byKey(const ValueKey('notifications-mark-all')), findsOneWidget);
 
     // Tapping a follow notification marks it read and opens the actor's profile.
     await t.tap(find.byKey(const ValueKey('notification-n3')));
@@ -962,7 +1071,8 @@ void main() {
     expect(find.byKey(const ValueKey('notifications-mark-all')), findsNothing);
   });
 
-  testWidgets('feed loads Explore directly without scope tabs', (t) async {
+  testWidgets('feed starts on Following and switches to Explore and back',
+      (t) async {
     final store = MemoryStore()
       ..access = 'a'
       ..refresh = 'r';
@@ -972,6 +1082,7 @@ void main() {
       sessions: store,
       client: MockClient((r) async {
         paths.add(r.url.path);
+        if (r.url.path == '/v1/feed') return http.Response('{"posts":[]}', 200);
         if (r.url.path == '/v1/explore') {
           return http.Response(
             jsonEncode({
@@ -1003,10 +1114,38 @@ void main() {
       home: FeedScreen(api: api, onSessionExpired: () {}),
     ));
     await t.pumpAndSettle();
+    expect(paths, contains('/v1/feed'));
+    expect(paths, isNot(contains('/v1/explore')));
+    await t.tap(find.text('Explore'));
+    await t.pumpAndSettle();
     expect(paths, contains('/v1/explore'));
-    expect(paths, isNot(contains('/v1/feed')));
-    expect(find.byKey(const ValueKey('feed-scope')), findsNothing);
     expect(find.textContaining('hello world'), findsOneWidget);
+    await t.tap(find.text('Following'));
+    await t.pumpAndSettle();
+    expect(find.textContaining('hello world'), findsNothing);
+    expect(find.text('Your feed is empty'), findsOneWidget);
+  });
+
+  testWidgets('a late Following response cannot replace Explore', (t) async {
+    final delayed = Completer<http.Response>();
+    final api = SocialApi(AuthApi(
+      baseUri: Uri.https('example.test'),
+      sessions: MemoryStore()..access = 'a',
+      client: MockClient((r) async {
+        if (r.url.path == '/v1/feed') return delayed.future;
+        return http.Response('{"posts":[]}', 200);
+      }),
+    ));
+    await t.pumpWidget(CupertinoApp(
+      home: FeedScreen(api: api, onSessionExpired: () {}),
+    ));
+    await t.pump();
+    await t.tap(find.text('Explore'));
+    await t.pumpAndSettle();
+    delayed.complete(http.Response('{}', 500));
+    await t.pumpAndSettle();
+    expect(find.textContaining('Service unavailable'), findsNothing);
+    expect(find.textContaining('Tap + to share'), findsOneWidget);
   });
 
   testWidgets('feed empty state links to Discover', (t) async {
@@ -1194,8 +1333,8 @@ void main() {
 
     await expectLater(
       api.createConversation('me'),
-      throwsA(isA<SocialException>().having(
-          (e) => e.message, 'message', 'You cannot message yourself.')),
+      throwsA(isA<SocialException>()
+          .having((e) => e.message, 'message', 'You cannot message yourself.')),
     );
     await expectLater(
       api.sendMessage('c1', 'bad'),
@@ -1794,6 +1933,8 @@ void main() {
     ));
     await t.pumpAndSettle();
 
+    await t.tap(find.text('Explore'));
+    await t.pumpAndSettle();
     // Inline Follow button works directly from the post header.
     expect(find.byKey(const ValueKey('follow-author-p1')), findsOneWidget);
     await t.tap(find.byKey(const ValueKey('follow-author-p1')));

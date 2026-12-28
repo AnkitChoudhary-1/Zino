@@ -15,6 +15,7 @@ import '../../data/social_api.dart';
 import 'widgets/dm_hold_menu.dart';
 import 'widgets/forward_sheet.dart';
 import '../shared/widgets/mention_suggestions.dart';
+import '../shared/widgets/outbox_panel.dart';
 import '../feed/post_detail_screen.dart';
 import '../shared/widgets/post_image.dart';
 import '../shared/widgets/rich_text.dart';
@@ -80,11 +81,24 @@ class _ChatScreenState extends State<ChatScreen> {
   Timer? typingCooldown;
   Timer? peerTypingTimer;
   Timer? highlightTimer;
+  late final StreamSubscription<DeliveryResult> _deliveries;
 
   @override
   void initState() {
     super.initState();
     conversation = widget.initial;
+    _deliveries = widget.api.outbox.delivered.listen((result) {
+      if (!mounted || result.item.conversation != widget.conversationId) return;
+      if (result.response['replayed'] == true || loadFailed) {
+        _loadInitial();
+        return;
+      }
+      final sent = MessageItem.fromJson(result.response);
+      setState(() {
+        messages = [...messages.where((m) => m.id != sent.id), sent]..sort(_compareMessages);
+      });
+      _scrollToBottom();
+    });
     widget.presenceUpdates?.addListener(_onPresenceUpdated);
     widget.realtimeEvents?.addListener(_onRealtimeEvent);
     _loadInitial();
@@ -92,6 +106,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
   @override
   void dispose() {
+    _deliveries.cancel();
     widget.presenceUpdates?.removeListener(_onPresenceUpdated);
     widget.realtimeEvents?.removeListener(_onRealtimeEvent);
     pollTimer?.cancel();
@@ -140,9 +155,9 @@ class _ChatScreenState extends State<ChatScreen> {
           kind: 'audio',
         );
         if (!mounted) return;
-        _mediaCache[created.id] = bytes;
+        if (created != null) _mediaCache[created.id] = bytes;
         setState(() {
-          messages = [...messages, created]..sort(_compareMessages);
+          if (created != null) messages = [...messages, created]..sort(_compareMessages);
           replyingTo = null;
         });
         _scrollToBottom();
@@ -340,7 +355,10 @@ class _ChatScreenState extends State<ChatScreen> {
       if (!mounted) return;
       final loadedConversation = results[0] as ConversationItem;
       final page = results[1] as MessagePage;
-      final loaded = page.messages.reversed.toList();
+      final loaded = <String,MessageItem>{
+        for (final m in messages) m.id: m,
+        for (final m in page.messages) m.id: m,
+      }.values.toList()..sort(_compareMessages);
       String? firstUnread;
       for (final m in loaded) {
         if (!m.isMine && !m.read) {
@@ -380,7 +398,9 @@ class _ChatScreenState extends State<ChatScreen> {
     } catch (_) {
       if (mounted) {
         setState(() {
-          notice = 'Could not load this conversation. Please try again.';
+          notice = widget.api.outbox.enabled
+              ? 'History is unavailable. You can still queue messages here.'
+              : 'Could not load this conversation. Please try again.';
           loading = false;
           loadFailed = true;
         });
@@ -503,6 +523,17 @@ class _ChatScreenState extends State<ChatScreen> {
           editingMessage = null;
           compose.clear();
         });
+      } else if (widget.api.outbox.enabled) {
+        await widget.api.outbox.enqueue(DeliveryKind.text, {
+          'body': body,
+          if (replyingTo != null) 'reply_to_id': replyingTo!.id,
+        }, conversation: widget.conversationId);
+        if (!mounted) return;
+        setState(() {
+          replyingTo = null;
+          compose.clear();
+        });
+        _scrollToBottom();
       } else {
         final created = await widget.api.sendMessage(
           widget.conversationId,
@@ -572,11 +603,12 @@ class _ChatScreenState extends State<ChatScreen> {
         maxDuration: const Duration(minutes: 2),
       );
       if (file == null || !mounted) return;
-      final bytes = await file.readAsBytes();
-      if (bytes.length > (500 << 20)) {
-        setState(() => notice = 'Video must be 500 MB or smaller.');
+      if (await file.length() > (500 << 20)) {
+        if (mounted) setState(() => notice = 'Video must be 500 MB or smaller.');
         return;
       }
+      final bytes = await file.readAsBytes();
+      if (!mounted) return;
       setState(() {
         sending = true;
         notice = '';
@@ -590,9 +622,9 @@ class _ChatScreenState extends State<ChatScreen> {
         kind: 'video',
       );
       if (!mounted) return;
-      _mediaCache[created.id] = bytes;
+      if (created != null) _mediaCache[created.id] = bytes;
       setState(() {
-        messages = [...messages, created]..sort(_compareMessages);
+        if (created != null) messages = [...messages, created]..sort(_compareMessages);
         replyingTo = null;
         compose.clear();
       });
@@ -631,9 +663,9 @@ class _ChatScreenState extends State<ChatScreen> {
         replyToId: replyingTo?.id,
       );
       if (!mounted) return;
-      _mediaCache[created.id] = bytes;
+      if (created != null) _mediaCache[created.id] = bytes;
       setState(() {
-        messages = [...messages, created]..sort(_compareMessages);
+        if (created != null) messages = [...messages, created]..sort(_compareMessages);
         replyingTo = null;
         compose.clear();
       });
@@ -1583,6 +1615,7 @@ class _ChatScreenState extends State<ChatScreen> {
               ),
             ),
           Expanded(child: _body(palette)),
+          OutboxPanel(outbox: widget.api.outbox, conversation: widget.conversationId),
           Container(
             padding: EdgeInsets.fromLTRB(
               12,

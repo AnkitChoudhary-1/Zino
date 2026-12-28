@@ -11,8 +11,10 @@ class RepoCache {
   final Map<String, String> _memory = {};
   final Set<String> _knownFiles = {};
   String _activeUserId = '';
+  int _generation = 0;
 
   String get activeUserId => _activeUserId;
+  int get generation => _generation;
 
   void setActiveUser(String userId) {
     if (userId.isEmpty || userId == _activeUserId) {
@@ -23,12 +25,14 @@ class RepoCache {
 
   String _scopedKey(String scope, {String? userId}) {
     final uid = (userId ?? _activeUserId).trim();
-    final safeUid = uid.isEmpty ? 'anon' : uid.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+    final safeUid =
+        uid.isEmpty ? 'anon' : uid.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
     final safeScope = scope.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
     return 'zino_cache_${safeUid}_$safeScope.json';
   }
 
   Future<Map<String, dynamic>?> readJson(String scope, {String? userId}) async {
+    final started = _generation;
     final key = _scopedKey(scope, userId: userId);
     final mem = _memory[key];
     if (mem != null) {
@@ -41,7 +45,7 @@ class RepoCache {
     }
     try {
       final raw = await readDocFileText(key);
-      if (raw == null || raw.isEmpty) {
+      if (started != _generation || raw == null || raw.isEmpty) {
         return null;
       }
       _memory[key] = raw;
@@ -56,12 +60,16 @@ class RepoCache {
 
   Future<void> writeJson(String scope, Map<String, dynamic> value,
       {String? userId}) async {
+    final started = _generation;
     final key = _scopedKey(scope, userId: userId);
     final encoded = jsonEncode(value);
     _memory[key] = encoded;
     _knownFiles.add(key);
     try {
       await writeDocFileText(key, encoded);
+      if (started != _generation && !_knownFiles.contains(key)) {
+        await deleteDocFile(key);
+      }
     } catch (_) {}
   }
 
@@ -82,10 +90,19 @@ class RepoCache {
   }
 
   Future<void> clearAll() async {
+    _generation++;
+    final uid = _activeUserId;
     final toRemove = <String>{..._memory.keys, ..._knownFiles};
     _memory.clear();
     _knownFiles.clear();
     _activeUserId = '';
+    // Older app launches may have cached profiles this session never opened.
+    try {
+      final prefix = 'zino_cache_${uid}_';
+      toRemove.addAll((await listCachedDocuments()).where((name) =>
+          name.startsWith('zino_cache_anon_') ||
+          (uid.isNotEmpty && name.startsWith(prefix))));
+    } catch (_) {}
     for (final k in toRemove) {
       try {
         await deleteDocFile(k);

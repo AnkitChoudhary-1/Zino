@@ -295,11 +295,12 @@ class _CreatePostScreenState extends State<CreatePostScreen> {
         maxDuration: const Duration(minutes: 5),
       );
       if (file == null || !mounted) return;
-      final bytes = await file.readAsBytes();
-      if (bytes.length > (500 << 20)) {
-        setState(() => notice = 'Video must be 500 MB or smaller.');
+      if (await file.length() > (500 << 20)) {
+        if (mounted) setState(() => notice = 'Video must be 500 MB or smaller.');
         return;
       }
+      final bytes = await file.readAsBytes();
+      if (!mounted) return;
       final name = file.name.isEmpty ? 'video.mp4' : file.name;
       setState(() {
         images
@@ -381,6 +382,7 @@ class _CreatePostScreenState extends State<CreatePostScreen> {
       if (!mounted) return;
       _disposeVideoPreview();
       if (widget.pickImage == null) await _clearDraft();
+      if (!mounted) return;
       setState(() {
         images.clear();
         altTexts.clear();

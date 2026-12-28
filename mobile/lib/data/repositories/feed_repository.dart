@@ -4,33 +4,42 @@ import '../apis/feed_api.dart';
 import '../local/repo_cache.dart';
 import '../models/social_models.dart';
 
-/// Feed reads with first-page caching for instant cold-start restore.
+enum FeedScope { following, explore }
+
+/// Keep each feed's first page separate for each signed-in account.
 class FeedRepository {
   FeedRepository(this.api, {RepoCache? cache})
       : cache = cache ?? RepoCache.instance;
 
-  static const _exploreScope = 'feed_explore';
-
   final FeedApi api;
   final RepoCache cache;
+  final _requests = <FeedScope, int>{};
 
-  /// Loads the explore feed. The first page (no cursor) is written to the
-  /// local cache so the next launch can render it before the network responds.
-  Future<PostPage> loadExplore({String? cursor}) async {
-    final page = await api.explore(cursor: cursor);
-    if (cursor == null) {
-      // Memory is updated synchronously; the disk write runs in the background
-      // so the UI never waits on storage.
-      unawaited(cache.writeJson(_exploreScope, {
+  Future<PostPage> load(FeedScope scope, {String? cursor}) async {
+    final user = cache.activeUserId;
+    final generation = cache.generation;
+    final request = (_requests[scope] ?? 0) + 1;
+    if (cursor == null) _requests[scope] = request;
+    final page = scope == FeedScope.following
+        ? await api.feed(cursor: cursor)
+        : await api.explore(cursor: cursor);
+    if (cursor == null &&
+        generation == cache.generation &&
+        request == _requests[scope] &&
+        cache.activeUserId.isNotEmpty &&
+        (user.isEmpty || user == cache.activeUserId)) {
+      unawaited(cache.writeJson('feed_${scope.name}', {
         'posts': page.posts.map((p) => p.toJson()).toList(),
       }));
     }
     return page;
   }
 
-  /// Returns the cached explore feed, or an empty list when nothing is stored.
-  Future<List<PostItem>> cachedExplore() async {
-    final cached = await cache.readJson(_exploreScope);
+  Future<List<PostItem>> cached(FeedScope scope) async {
+    final user = cache.activeUserId;
+    if (user.isEmpty) return const [];
+    final cached = await cache.readJson('feed_${scope.name}');
+    if (user != cache.activeUserId) return const [];
     final raw = cached?['posts'];
     if (raw is! List) return const [];
     return raw

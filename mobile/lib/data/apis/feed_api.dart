@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import '../api_transport.dart';
 import '../models/social_models.dart';
+import '../outbox.dart';
 
 class FeedApi {
   static const int _maxCachedImages = 48;
@@ -91,7 +92,8 @@ class FeedApi {
     return PostItem.fromJson(transport.expect(response, 201));
   }
 
-  Future<PostItem> createPostMultiple({
+  Future<PostItem?> createPostMultiple({
+    Outbox? outbox,
     required List<({List<int> bytes, String filename})> images,
     required String caption,
     bool commentsDisabled = false,
@@ -116,6 +118,10 @@ class FeedApi {
       if (altTexts != null && altTexts.any((e) => e.trim().isNotEmpty))
         'alt_texts': jsonEncode(altTexts),
     };
+    if (outbox != null && outbox.enabled) {
+      await outbox.enqueue(DeliveryKind.post, fields, files: images);
+      return null;
+    }
     if (images.length == 1 &&
         onProgress == null &&
         !commentsDisabled &&

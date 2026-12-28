@@ -33,21 +33,22 @@ class ProfileRepository {
   /// Loads the signed-in profile (`username == null`) or a public profile,
   /// together with its first page of posts, and caches the result.
   Future<ProfileSnapshot> loadProfile(String? username) async {
+    final generation = cache.generation;
     final loaded = username == null
         ? await profileApi.me()
         : await profileApi.profile(username);
     final page = loaded.canViewContent
         ? await feedApi.userPosts(loaded.username)
         : const PostPage(posts: []);
-    if (loaded.isMe && loaded.userId.isNotEmpty) {
-      cache.setActiveUser(loaded.userId);
+    if (generation == cache.generation) {
+      if (loaded.isMe) cache.setActiveUser(loaded.userId);
+      if (cache.activeUserId.isNotEmpty) {
+        unawaited(cache.writeJson(_scope(username), {
+          'profile': loaded.toJson(),
+          'posts': page.posts.map((p) => p.toJson()).toList(),
+        }));
+      }
     }
-    // Memory is updated synchronously; the disk write runs in the background
-    // so the UI never waits on storage.
-    unawaited(cache.writeJson(_scope(username), {
-      'profile': loaded.toJson(),
-      'posts': page.posts.map((p) => p.toJson()).toList(),
-    }));
     return ProfileSnapshot(
       profile: loaded,
       posts: page.posts,
@@ -57,7 +58,10 @@ class ProfileRepository {
 
   /// Returns the cached profile snapshot, or null when nothing is stored.
   Future<ProfileSnapshot?> cachedProfile(String? username) async {
+    final user = cache.activeUserId;
+    if (user.isEmpty) return null;
     final cached = await cache.readJson(_scope(username));
+    if (user != cache.activeUserId) return null;
     final rawProfile = cached?['profile'];
     if (rawProfile is! Map<String, dynamic>) return null;
     final rawPosts = cached?['posts'];

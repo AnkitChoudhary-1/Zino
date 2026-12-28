@@ -84,6 +84,14 @@ the repository history and deployment notes record changes.
 
 ## Retention and deletion
 
+- When offline sending is available, Android keeps queued text, captions and
+  delivery details in platform secure storage. Pending attachments are in
+  app-private files. The web queue lasts for the current tab. The app removes
+  pending items after delivery, on removal or sign-out, and when it processes
+  items older than 48 hours. Removing a queued item cannot recall a delivery
+  already accepted by the server. To prevent duplicate sends, the API stores
+  the sender ID, request ID, destination, resulting item ID and timestamp for
+  seven days, with hourly cleanup. These receipts contain no message content.
 - Deleting a post or comment removes the database row and tries to delete stored
   media immediately. Share links and notifications for that item cascade.
 - Blocking another account deletes the shared direct-message conversation and
@@ -133,6 +141,12 @@ end-to-end encrypted. Never send information you cannot risk exposing. Report a
 vulnerability privately using [`SECURITY.md`](SECURITY.md).
 
 ## Your choices and rights
+
+In **Profile → Account and data**, choose **Export my data** to save or share
+the JSON file. It includes private messages. Choose a trusted destination;
+deleting your account does not remove copies you saved or shared. To delete
+your account, enter your current password, choose **Delete my account**, and
+confirm permanent deletion.
 
 You can correct profile data, delete content, export your data (`GET /v1/me/export`),
 and permanently delete your account (`DELETE /v1/me` with your current password).

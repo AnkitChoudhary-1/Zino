@@ -6,6 +6,7 @@ import '../../data/social_api.dart';
 import 'chat_screen.dart';
 import '../shared/utils/time_format.dart';
 import '../shared/widgets/user_avatar.dart';
+import '../shared/widgets/outbox_panel.dart';
 import '../shared/theme/zino_colors.dart';
 
 class MessagesScreen extends StatefulWidget {
@@ -43,6 +44,7 @@ class _MessagesScreenState extends State<MessagesScreen> {
   bool loadingMore = false;
   bool startingChat = false;
   bool loadFailed = false;
+  int _loadVersion = 0;
   String notice = '';
 
   @override
@@ -109,21 +111,20 @@ class _MessagesScreenState extends State<MessagesScreen> {
 
   Future<void> _load({bool clear = false}) async {
     if (loading && !clear) return;
+    final version = ++_loadVersion;
     if (mounted) {
       setState(() {
         loading = true;
         loadingMore = false;
         loadFailed = false;
         notice = '';
-        if (clear) {
-          conversations = [];
-          nextCursor = null;
-        }
+        // Retain previously opened threads while a refresh is offline.
+        if (clear) nextCursor = null;
       });
     }
     try {
       final page = await widget.api.conversations();
-      if (!mounted) return;
+      if (!mounted || version != _loadVersion) return;
       setState(() {
         conversations = page.conversations;
         nextCursor = page.nextCursor;
@@ -136,7 +137,7 @@ class _MessagesScreenState extends State<MessagesScreen> {
     } on SessionExpired {
       if (mounted) widget.onSessionExpired();
     } on AuthException catch (e) {
-      if (mounted) {
+      if (mounted && version == _loadVersion) {
         setState(() {
           notice = e.message;
           loading = false;
@@ -144,7 +145,7 @@ class _MessagesScreenState extends State<MessagesScreen> {
         });
       }
     } on SocialException catch (e) {
-      if (mounted) {
+      if (mounted && version == _loadVersion) {
         setState(() {
           notice = e.message;
           loading = false;
@@ -152,9 +153,11 @@ class _MessagesScreenState extends State<MessagesScreen> {
         });
       }
     } catch (_) {
-      if (mounted) {
+      if (mounted && version == _loadVersion) {
         setState(() {
-          notice = 'Could not load your messages. Please try again.';
+          notice = conversations.isNotEmpty && widget.api.outbox.enabled
+              ? 'Could not refresh. You can still queue messages in these chats.'
+              : 'Could not load your messages. Please try again.';
           loading = false;
           loadFailed = true;
         });
@@ -163,12 +166,13 @@ class _MessagesScreenState extends State<MessagesScreen> {
   }
 
   Future<void> _loadMore() async {
+    final version = _loadVersion;
     final cursor = nextCursor;
     if (cursor == null || loadingMore) return;
     setState(() => loadingMore = true);
     try {
       final page = await widget.api.conversations(cursor: cursor);
-      if (!mounted) return;
+      if (!mounted || version != _loadVersion) return;
       setState(() {
         conversations = [...conversations, ...page.conversations];
         nextCursor = page.nextCursor;
@@ -632,6 +636,7 @@ class _MessagesScreenState extends State<MessagesScreen> {
               ],
             ),
           ),
+          OutboxPanel(outbox: widget.api.outbox, inbox: true),
           Expanded(
             child: CustomScrollView(
               controller: scroll,

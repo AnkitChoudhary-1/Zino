@@ -15,6 +15,7 @@ class RealtimeEvent {
 }
 
 class UserProfile {
+  final bool supportsDelivery;
   final String userId, username, displayName, bio, avatarUrl;
   final int followerCount, followingCount, postCount;
   final bool isFollowing,
@@ -30,6 +31,7 @@ class UserProfile {
   final DateTime? createdAt;
 
   const UserProfile({
+    this.supportsDelivery = false,
     required this.userId,
     required this.username,
     required this.displayName,
@@ -52,6 +54,7 @@ class UserProfile {
   });
 
   factory UserProfile.fromJson(Map<String, dynamic> json) => UserProfile(
+        supportsDelivery: json['delivery_version'] == 1,
         userId: json['user_id'] as String? ?? '',
         username: json['username'] as String? ?? '',
         displayName: json['display_name'] as String? ?? '',
@@ -107,6 +110,7 @@ class UserProfile {
     int? followingCount,
   }) =>
       UserProfile(
+        supportsDelivery: supportsDelivery,
         userId: userId,
         username: username,
         displayName: displayName,

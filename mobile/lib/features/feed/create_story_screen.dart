@@ -75,13 +75,14 @@ class _CreateStoryScreenState extends State<CreateStoryScreen> {
     try {
       final picked = await _picker.pickVideo(source: ImageSource.gallery);
       if (picked == null) return;
-      final raw = await picked.readAsBytes();
-      if (raw.length > _maxVideoBytes) {
+      if (await picked.length() > _maxVideoBytes) {
         if (mounted) {
           setState(() => _error = 'Choose a video under 500 MB.');
         }
         return;
       }
+      final raw = await picked.readAsBytes();
+      if (!mounted) return;
       await _videoCtrl?.dispose();
       final ctrl = kIsWeb
           ? VideoPlayerController.networkUrl(Uri.parse(picked.path))

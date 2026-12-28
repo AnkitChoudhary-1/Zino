@@ -41,6 +41,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     super.initState();
     scroll.addListener(_onScroll);
     _loadExplorePreview();
+    _loadSuggestions();
   }
 
   @override
@@ -63,6 +64,20 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     }
   }
 
+  Future<void> _loadSuggestions() async {
+    final id = ++requestId;
+    try {
+      final page = await widget.api.suggestUsers();
+      if (mounted && id == requestId) {
+        setState(() => users = page.users.take(5).toList());
+      }
+    } on SessionExpired {
+      if (mounted) widget.onSessionExpired();
+    } catch (_) {
+      // Keep manual search and recent posts available while offline.
+    }
+  }
+
   void _onScroll() {
     if (scroll.position.pixels >= scroll.position.maxScrollExtent - 300) {
       _loadMore();
@@ -73,7 +88,6 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     debounce?.cancel();
     final trimmed = value.trim();
     if (trimmed.isEmpty) {
-      requestId++;
       setState(() {
         users = [];
         nextCursor = null;
@@ -83,6 +97,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
         loading = false;
         loadingMore = false;
       });
+      _loadSuggestions();
       return;
     }
     debounce = Timer(const Duration(milliseconds: 350), () => _run(trimmed));
@@ -238,7 +253,13 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
             api: widget.api,
             username: username,
             onSessionExpired: widget.onSessionExpired)));
-    if (mounted && query.isNotEmpty) _run(query);
+    if (!mounted) return;
+    widget.onFollowChanged?.call();
+    if (query.isNotEmpty) {
+      _run(query);
+    } else {
+      _loadSuggestions();
+    }
   }
 
   Future<void> _openPost(PostItem post) async {
@@ -345,45 +366,54 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
         padding: EdgeInsets.fromLTRB(
             14, 14, 14, MediaQuery.of(context).padding.bottom + 24),
         children: [
-          Container(
-            padding: const EdgeInsets.all(20),
-            decoration: BoxDecoration(
-              color: palette.surface,
-              borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: palette.border),
-            ),
-            child: Column(
-              children: [
-                Container(
-                  width: 48,
-                  height: 48,
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    color: palette.surfaceSubtle,
-                    shape: BoxShape.circle,
-                  ),
-                  child: Icon(LucideIcons.search,
-                      size: 22, color: palette.textMuted),
-                ),
-                const SizedBox(height: 12),
-                Text(
-                  'Find people to follow',
-                  style: TextStyle(
-                    fontSize: 18,
+          if (users.isNotEmpty) ...[
+            Text('Suggested for you',
+                style: TextStyle(
+                    fontSize: 16,
                     fontWeight: FontWeight.w700,
-                    color: palette.text,
+                    color: palette.text)),
+            const SizedBox(height: 10),
+            _people(palette),
+          ] else
+            Container(
+              padding: const EdgeInsets.all(20),
+              decoration: BoxDecoration(
+                color: palette.surface,
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(color: palette.border),
+              ),
+              child: Column(
+                children: [
+                  Container(
+                    width: 48,
+                    height: 48,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: palette.surfaceSubtle,
+                      shape: BoxShape.circle,
+                    ),
+                    child: Icon(LucideIcons.search,
+                        size: 22, color: palette.textMuted),
                   ),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  'Search by username or display name. Tap a person to see their posts.',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                      color: palette.textMuted, fontSize: 13.5, height: 1.35),
-                ),
-              ],
+                  const SizedBox(height: 12),
+                  Text(
+                    'Find people to follow',
+                    style: TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w700,
+                      color: palette.text,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    'Search by username or display name. Tap a person to see their posts.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                        color: palette.textMuted, fontSize: 13.5, height: 1.35),
+                  ),
+                ],
+              ),
             ),
-          ),
           if (explorePosts.isNotEmpty) ...[
             const SizedBox(height: 18),
             Padding(
@@ -508,27 +538,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
       padding: EdgeInsets.fromLTRB(
           14, 14, 14, MediaQuery.of(context).padding.bottom + 24),
       children: [
-        Container(
-          decoration: BoxDecoration(
-            color: palette.surface,
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: palette.border),
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: Column(
-            children: [
-              for (var i = 0; i < users.length; i++)
-                _DiscoverTile(
-                  palette: palette,
-                  user: users[i],
-                  busy: busyUsernames.contains(users[i].username),
-                  showDivider: i < users.length - 1,
-                  onOpen: () => _openProfile(users[i].username),
-                  onToggleFollow: () => _toggleFollow(users[i]),
-                ),
-            ],
-          ),
-        ),
+        _people(palette),
         if (nextCursor != null)
           Padding(
             padding: const EdgeInsets.all(12),
@@ -547,6 +557,28 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
       ],
     );
   }
+
+  Widget _people(ZinoPalette palette) => Container(
+        decoration: BoxDecoration(
+          color: palette.surface,
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: palette.border),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Column(
+          children: [
+            for (final user in users)
+              _DiscoverTile(
+                palette: palette,
+                user: user,
+                busy: busyUsernames.contains(user.username),
+                showDivider: user != users.last,
+                onOpen: () => _openProfile(user.username),
+                onToggleFollow: () => _toggleFollow(user),
+              ),
+          ],
+        ),
+      );
 }
 
 class _DiscoverTile extends StatelessWidget {
@@ -641,8 +673,9 @@ class _DiscoverTile extends StatelessWidget {
                         style: TextStyle(
                           fontSize: 12.5,
                           fontWeight: FontWeight.w700,
-                          color:
-                              isSecondary ? palette.text : CupertinoColors.white,
+                          color: isSecondary
+                              ? palette.text
+                              : CupertinoColors.white,
                         ),
                       ),
               ),

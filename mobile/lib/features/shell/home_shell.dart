@@ -5,6 +5,7 @@ import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:http/http.dart' as http;
 import '../../data/auth_api.dart';
+import '../../data/local/repo_cache.dart';
 import '../../core/push_service.dart';
 import '../../data/social_api.dart';
 import '../auth/auth_screen.dart';
@@ -74,7 +75,9 @@ class HomeShell extends StatefulWidget {
 }
 
 class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
-  late final SocialApi social = SocialApi(widget.api);
+  late final SocialApi social = SocialApi(widget.api, cache: RepoCache());
+  late final Future<void> _viewerReady;
+  late final StreamSubscription<DeliveryResult> _deliveries;
   final tabs = CupertinoTabController();
   final feedVersion = ValueNotifier<int>(0);
   final profileVersion = ValueNotifier<int>(0);
@@ -97,6 +100,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   String _bannerMessageId = '';
   int _bannerTab = 0;
   bool _disposed = false;
+  bool _leaving = false;
 
   @override
   void initState() {
@@ -107,13 +111,35 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     _refreshUnreadMessages();
     _connectEvents();
     unawaited(_setupPush());
-    unawaited(_checkOnboarding());
+    social.outbox.onSessionExpired = _leaveToAuth;
+    _deliveries = social.outbox.delivered.listen((result) {
+      if (!mounted || _leaving) return;
+      if (result.item.conversation.isEmpty) {
+        feedVersion.value++;
+        profileVersion.value++;
+      } else {
+        messagesVersion.value++;
+      }
+    });
+    _viewerReady = _checkOnboarding();
   }
 
   Future<void> _checkOnboarding() async {
     try {
       final me = await social.me();
-      if (!mounted || me.onboarded) return;
+      if (!mounted || _leaving) return;
+      social.cache.setActiveUser(me.userId);
+      if (me.supportsDelivery && me.userId.isNotEmpty) {
+        final key = 'outbox.${widget.api.baseUri.origin}.${me.userId}';
+        try {
+          await social.outbox.start(OutboxStore(key));
+        } catch (_) {
+          _showBanner(title: 'Offline sending unavailable',
+              body: 'Check device storage and reopen Zino.', targetTab: 2);
+        }
+        if (!mounted || _leaving) return;
+      }
+      if (me.onboarded) return;
       await Navigator.of(context, rootNavigator: true).push(
         CupertinoPageRoute(
           fullscreenDialog: true,
@@ -137,6 +163,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      unawaited(social.outbox.flush());
       _connectEvents();
       _refreshUnreadMessages();
       _refreshUnread();
@@ -154,6 +181,8 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _disposed = true;
+    unawaited(_deliveries.cancel());
+    unawaited(social.outbox.stop());
     _sseRetry?.cancel();
     _bannerTimer?.cancel();
     _sseSub?.cancel();
@@ -279,6 +308,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
         return;
       }
       _sseRetryAttempt = 0;
+      social.outbox.connected();
       _sseSub = res.stream
           .transform(utf8.decoder)
           .transform(const LineSplitter())
@@ -396,6 +426,9 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   }
 
   void _leaveToAuth() {
+    if (!mounted || _leaving) return;
+    _leaving = true;
+    unawaited(social.outbox.stop(clear: true));
     unawaited(PushService.instance.takeCurrentToken().then((token) async {
       if (token != null && token.isNotEmpty) {
         try {
@@ -489,6 +522,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
       case 0:
         return FeedScreen(
           api: social,
+          viewerReady: _viewerReady,
           onSessionExpired: _leaveToAuth,
           refreshSignal: feedVersion,
           onOpenDiscover: () => tabs.index = 1,

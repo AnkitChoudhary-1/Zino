@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import '../api_transport.dart';
 import '../models/social_models.dart';
@@ -7,6 +8,35 @@ class ProfileApi {
   const ProfileApi(this.transport);
 
   final ApiTransport transport;
+
+  Future<Uint8List> exportAccount() async {
+    final response = await transport.auth.authorizedRequest(
+        'GET', '/v1/me/export',
+        timeout: const Duration(minutes: 1));
+    final data = transport.expect(response, 200);
+    if (data['profile'] is! Map || data['exported_at'] is! String) {
+      throw const SocialException('The account export was incomplete.');
+    }
+    return response.bodyBytes;
+  }
+
+  Future<void> deleteAccount(String password) async {
+    final response = await transport.auth.authorizedRequest('DELETE', '/v1/me',
+        bodyBytes: utf8.encode(jsonEncode({'password': password})),
+        timeout: const Duration(minutes: 1));
+    if (response.statusCode == 401) {
+      throw const SocialException('Incorrect password. Please try again.');
+    }
+    transport.expect(response, 204);
+  }
+
+  Future<UserSearchPage> suggestUsers() async {
+    final response =
+        await transport.auth.authorizedRequest('GET', '/v1/suggestions/users');
+    // Older deployments still support manual search during the rollout.
+    if (response.statusCode == 404) return const UserSearchPage(users: []);
+    return UserSearchPage.fromJson(transport.expect(response, 200));
+  }
 
   Future<UserProfile> me() async {
     final response = await transport.auth.authorizedRequest('GET', '/v1/me');
@@ -58,8 +88,9 @@ class ProfileApi {
       _followList('/v1/follow-requests', cursor: cursor);
 
   Future<void> respondFollowRequest(String id, {required bool accept}) async {
-    final response = await transport.auth.authorizedRequest(accept ? 'POST' : 'DELETE',
-      '/v1/follow-requests/${Uri.encodeComponent(id)}');
+    final response = await transport.auth.authorizedRequest(
+        accept ? 'POST' : 'DELETE',
+        '/v1/follow-requests/${Uri.encodeComponent(id)}');
     transport.expect(response, 204);
   }
 
@@ -67,7 +98,8 @@ class ProfileApi {
     final uri = Uri(
         path: '/v1/search/users',
         queryParameters: {'q': query, if (cursor != null) 'cursor': cursor});
-    final response = await transport.auth.authorizedRequest('GET', uri.toString());
+    final response =
+        await transport.auth.authorizedRequest('GET', uri.toString());
     return UserSearchPage.fromJson(transport.expect(response, 200));
   }
 
@@ -85,7 +117,8 @@ class ProfileApi {
   }
 
   Future<UserProfile> deleteAvatar() async {
-    final response = await transport.auth.authorizedRequest('DELETE', '/v1/me/avatar');
+    final response =
+        await transport.auth.authorizedRequest('DELETE', '/v1/me/avatar');
     return UserProfile.fromJson(transport.expect(response, 200));
   }
 
@@ -96,8 +129,8 @@ class ProfileApi {
   }
 
   Future<void> unblock(String username) async {
-    final response = await transport.auth.authorizedRequest('DELETE',
-        '/v1/profiles/${Uri.encodeComponent(username.trim())}/block');
+    final response = await transport.auth.authorizedRequest(
+        'DELETE', '/v1/profiles/${Uri.encodeComponent(username.trim())}/block');
     transport.expect(response, 204);
   }
 
@@ -115,7 +148,8 @@ class ProfileApi {
     final uri = Uri(
         path: path,
         queryParameters: cursor == null ? null : {'cursor': cursor});
-    final response = await transport.auth.authorizedRequest('GET', uri.toString());
+    final response =
+        await transport.auth.authorizedRequest('GET', uri.toString());
     return UserSearchPage.fromJson(transport.expect(response, 200));
   }
 
@@ -124,13 +158,13 @@ class ProfileApi {
     required String targetId,
     required String reason,
   }) async {
-    final response = await transport.auth.authorizedRequest('POST', '/v1/reports',
-        bodyBytes: utf8.encode(jsonEncode({
-          'target_type': targetType,
-          'target_id': targetId,
-          'reason': reason,
-        })));
+    final response =
+        await transport.auth.authorizedRequest('POST', '/v1/reports',
+            bodyBytes: utf8.encode(jsonEncode({
+              'target_type': targetType,
+              'target_id': targetId,
+              'reason': reason,
+            })));
     transport.expect(response, 201);
   }
-
 }

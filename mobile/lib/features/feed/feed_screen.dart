@@ -10,16 +10,19 @@ import '../profile/profile_screen.dart';
 import 'widgets/story_tray.dart';
 import 'widgets/story_viewer_screen.dart';
 import '../shared/theme/zino_colors.dart';
+import '../shared/widgets/outbox_panel.dart';
 
 class FeedScreen extends StatefulWidget {
   const FeedScreen(
       {super.key,
       required this.api,
       required this.onSessionExpired,
+      this.viewerReady,
       this.refreshSignal,
       this.onOpenDiscover,
       this.onOpenCreate});
   final SocialApi api;
+  final Future<void>? viewerReady;
   final VoidCallback onSessionExpired;
   final Listenable? refreshSignal;
   final VoidCallback? onOpenDiscover;
@@ -31,6 +34,7 @@ class FeedScreen extends StatefulWidget {
 
 class _FeedScreenState extends State<FeedScreen> {
   final scroll = ScrollController();
+  FeedScope scope = FeedScope.following;
   int _loadVersion = 0;
   List<PostItem> posts = [];
   List<StoryGroup> storyGroups = [];
@@ -43,17 +47,25 @@ class _FeedScreenState extends State<FeedScreen> {
     super.initState();
     widget.refreshSignal?.addListener(_onRefreshSignal);
     scroll.addListener(_onScroll);
-    _restoreCachedFeed();
-    _load(clear: true);
+    _load(clear: true, restore: true);
   }
 
-  Future<void> _restoreCachedFeed() async {
-    final restored = await widget.api.cachedExplore();
-    if (!mounted || posts.isNotEmpty || restored.isEmpty) return;
-    setState(() {
-      posts = restored;
-      loading = false;
-    });
+  Future<void> _restoreCachedFeed(int version) async {
+    // Start the network request immediately, but wait for /me before reading disk.
+    await widget.viewerReady;
+    if (!mounted || version != _loadVersion || !loading) return;
+    final restored = await widget.api.cachedFeed(scope);
+    if (!mounted || version != _loadVersion || !loading || restored.isEmpty) {
+      return;
+    }
+    setState(() => posts = restored);
+  }
+
+  void _switchFeed(FeedScope? value) {
+    if (value == null || scope == value) return;
+    if (scroll.hasClients) scroll.jumpTo(0);
+    scope = value;
+    _load(clear: true, restore: true);
   }
 
   @override
@@ -96,10 +108,10 @@ class _FeedScreenState extends State<FeedScreen> {
   }
 
   Future<PostPage> _fetchPage({String? cursor}) {
-    return widget.api.loadExplore(cursor: cursor);
+    return widget.api.loadFeed(scope, cursor: cursor);
   }
 
-  Future<void> _load({bool clear = false}) async {
+  Future<void> _load({bool clear = false, bool restore = false}) async {
     if (loading && !clear) return;
     final version = ++_loadVersion;
     if (mounted) {
@@ -113,6 +125,7 @@ class _FeedScreenState extends State<FeedScreen> {
         }
       });
     }
+    if (restore) _restoreCachedFeed(version);
     try {
       final page = await _fetchPage();
       if (!mounted || version != _loadVersion) return;
@@ -209,9 +222,13 @@ class _FeedScreenState extends State<FeedScreen> {
     } on SessionExpired {
       if (mounted && version == _loadVersion) widget.onSessionExpired();
     } on AuthException catch (e) {
-      if (mounted && version == _loadVersion) setState(() => notice = e.message);
+      if (mounted && version == _loadVersion) {
+        setState(() => notice = e.message);
+      }
     } on SocialException catch (e) {
-      if (mounted && version == _loadVersion) setState(() => notice = e.message);
+      if (mounted && version == _loadVersion) {
+        setState(() => notice = e.message);
+      }
     } catch (_) {
       if (mounted && version == _loadVersion) {
         setState(() => notice = 'Could not load more posts.');
@@ -425,7 +442,9 @@ class _FeedScreenState extends State<FeedScreen> {
             ),
             const SizedBox(height: 8),
             Text(
-              'No posts yet. Tap + at the top right to share the first photo.',
+              scope == FeedScope.following
+                  ? 'Follow people to see their posts here, or browse Explore.'
+                  : 'No posts yet. Tap + to share the first photo.',
               textAlign: TextAlign.center,
               style: TextStyle(color: muted, fontSize: 14, height: 1.35),
             ),
@@ -478,20 +497,22 @@ class _FeedScreenState extends State<FeedScreen> {
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Row(
-                      children: [
-                        const ZinoMark(size: 28),
-                        const SizedBox(width: 9),
-                        Text(
-                          'Feed',
-                          style: TextStyle(
-                            fontSize: 26,
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: -0.65,
-                            color: palette.text,
-                          ),
+                    const ZinoMark(size: 28),
+                    Flexible(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                        child: CupertinoSlidingSegmentedControl<FeedScope>(
+                          key: const ValueKey('feed-scope'),
+                          groupValue: scope,
+                          onValueChanged: _switchFeed,
+                          backgroundColor: palette.surfaceSubtle,
+                          thumbColor: palette.surface,
+                          children: const {
+                            FeedScope.following: Text('Following'),
+                            FeedScope.explore: Text('Explore'),
+                          },
                         ),
-                      ],
+                      ),
                     ),
                     _createButton(context, palette),
                   ],
@@ -499,6 +520,7 @@ class _FeedScreenState extends State<FeedScreen> {
               ],
             ),
           ),
+          OutboxPanel(outbox: widget.api.outbox),
           Expanded(
             child: CustomScrollView(
               controller: scroll,
@@ -544,31 +566,42 @@ class _FeedScreenState extends State<FeedScreen> {
                     hasScrollBody: false,
                     child: Center(child: CupertinoActivityIndicator()),
                   )
+                else if (posts.isEmpty && notice.isNotEmpty)
+                  SliverToBoxAdapter(
+                    child: CupertinoButton(
+                      onPressed: () => _load(clear: true),
+                      child: const Text('Try again'),
+                    ),
+                  )
                 else if (posts.isEmpty)
                   _emptyState(context, palette.textMuted)
                 else
                   SliverList(
                     delegate: SliverChildBuilderDelegate(
-                      (context, index) => PostCard(
-                        api: widget.api,
-                        post: posts[index],
-                        allowFullScreenImage: true,
-                        onOpenProfile: _openProfile,
-                        onToggleLike: _toggleLike,
-                        onToggleBookmark: _toggleBookmark,
-                        onToggleFollow: _toggleFollowAuthor,
-                        onShareCountChanged: (count) => _replacePost(
-                            posts[index].copyWith(shareCount: count)),
-                        onPostChanged: _replacePost,
-                        onPostDeleted: (deleted) {
-                          if (!mounted) return;
-                          setState(() => posts = posts
-                              .where((item) => item.id != deleted.id)
-                              .toList());
-                        },
-                        onOpenComments: _openComments,
-                        onSessionExpired: widget.onSessionExpired,
-                      ),
+                      (context, index) {
+                        final post = posts[index];
+                        return PostCard(
+                          key: ValueKey(post.id),
+                          api: widget.api,
+                          post: post,
+                          allowFullScreenImage: true,
+                          onOpenProfile: _openProfile,
+                          onToggleLike: _toggleLike,
+                          onToggleBookmark: _toggleBookmark,
+                          onToggleFollow: _toggleFollowAuthor,
+                          onShareCountChanged: (count) =>
+                              _replacePost(post.copyWith(shareCount: count)),
+                          onPostChanged: _replacePost,
+                          onPostDeleted: (deleted) {
+                            if (!mounted) return;
+                            setState(() => posts = posts
+                                .where((item) => item.id != deleted.id)
+                                .toList());
+                          },
+                          onOpenComments: _openComments,
+                          onSessionExpired: widget.onSessionExpired,
+                        );
+                      },
                       childCount: posts.length,
                     ),
                   ),

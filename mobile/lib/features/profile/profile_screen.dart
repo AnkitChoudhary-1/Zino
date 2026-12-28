@@ -7,6 +7,7 @@ import '../feed/bookmarks_screen.dart';
 import '../chat/chat_screen.dart';
 import '../feed/post_detail_screen.dart';
 import '../shared/widgets/post_image.dart';
+import 'account_data_screen.dart';
 import 'people_screen.dart';
 import 'follow_list_screen.dart';
 import 'notification_prefs_screen.dart';
@@ -782,6 +783,20 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                       icon: LucideIcons.shield,
                                       label: 'Active sessions',
                                       onTap: _openSessions,
+                                    ),
+                                    _actionRow(
+                                      palette: palette,
+                                      icon: LucideIcons.lock,
+                                      label: 'Account and data',
+                                      onTap: () => Navigator.of(context).push(
+                                        CupertinoPageRoute(
+                                          builder: (_) => AccountDataScreen(
+                                            api: widget.api,
+                                            username: current.username,
+                                            onSignedOut: widget.onSessionExpired,
+                                          ),
+                                        ),
+                                      ),
                                     ),
                                     _actionRow(
                                       palette: palette,

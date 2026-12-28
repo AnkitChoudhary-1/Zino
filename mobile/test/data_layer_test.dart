@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -61,6 +62,46 @@ String _profileJson({
     });
 
 void main() {
+  test('export preserves the JSON bytes without caching them', () async {
+    final bytes = utf8.encode(jsonEncode({
+      'profile': {'display_name': 'Zoë'},
+      'exported_at': '2026-12-28T12:00:00Z',
+      'messages': [
+        {'body': 'Hi 👋'}
+      ],
+    }));
+    final api = _api(MockClient((r) async {
+      expect(r.method, 'GET');
+      expect(r.url.path, '/v1/me/export');
+      expect(r.headers['Authorization'], 'Bearer token');
+      return http.Response.bytes(bytes, 200,
+          headers: {'content-type': 'application/json'});
+    }));
+    expect(await api.exportAccount(), bytes);
+  });
+
+  test(
+      'expired token refreshes once; incorrect confirmation keeps the renewed session',
+      () async {
+    final paths = <String>[];
+    final api = _api(MockClient((r) async {
+      paths.add(r.url.path);
+      if (r.url.path == '/v1/auth/refresh') {
+        return http.Response(
+            '{"access_token":"new","refresh_token":"rotated"}', 200);
+      }
+      if (r.headers['Authorization'] == 'Bearer token') {
+        return http.Response('{"error":"unauthorized"}', 401);
+      }
+      return http.Response('{"error":"invalid_credentials"}', 401);
+    }));
+    await api.auth.sessions.writeRefreshToken('refresh');
+    await expectLater(
+        api.deleteAccount('wrong'), throwsA(isA<SocialException>()));
+    expect(paths, ['/v1/me', '/v1/auth/refresh', '/v1/me']);
+    expect(await api.auth.sessions.readRefreshToken(), 'rotated');
+  });
+
   test('feed repository caches the first page and ignores cursor pages',
       () async {
     final requests = <Uri>[];
@@ -83,23 +124,61 @@ void main() {
       return http.Response('{"error":"not_found"}', 404);
     }));
 
-    final first = await api.loadExplore();
+    api.cache.setActiveUser('viewer');
+    final first = await api.loadFeed(FeedScope.explore);
     expect(first.posts.single.id, 'p1');
     expect(first.nextCursor, 'next');
 
-    final cached = await api.cachedExplore();
+    final cached = await api.cachedFeed(FeedScope.explore);
     expect(cached.map((p) => p.id), ['p1']);
 
-    final second = await api.loadExplore(cursor: 'next');
+    final second = await api.loadFeed(FeedScope.explore, cursor: 'next');
     expect(second.posts.single.id, 'p2');
 
     // A cursor page must not overwrite the cached first page.
-    final stillCached = await api.cachedExplore();
+    final stillCached = await api.cachedFeed(FeedScope.explore);
     expect(stillCached.map((p) => p.id), ['p1']);
 
     await api.clearCache();
-    expect(await api.cachedExplore(), isEmpty);
+    expect(await api.cachedFeed(FeedScope.explore), isEmpty);
     expect(requests.length, 2);
+  });
+
+  test('following and explore caches are isolated per account', () async {
+    final api = _api(MockClient((r) async {
+      final id = r.url.pathSegments.last;
+      return http.Response('{"posts":[${_postJson(id, id)}]}', 200);
+    }));
+    api.cache.setActiveUser('one');
+    await api.loadFeed(FeedScope.following);
+    await api.loadFeed(FeedScope.explore);
+    expect((await api.cachedFeed(FeedScope.following)).single.id, 'feed');
+    expect((await api.cachedFeed(FeedScope.explore)).single.id, 'explore');
+    api.cache.setActiveUser('two');
+    expect(await api.cachedFeed(FeedScope.following), isEmpty);
+    expect(await api.cachedFeed(FeedScope.explore), isEmpty);
+  });
+
+  test('responses after logout cannot restore the old user or feed', () async {
+    final delayed = Completer<void>();
+    final api = _api(MockClient((r) async {
+      await delayed.future;
+      if (r.url.path == '/v1/me') {
+        return http.Response(_profileJson(username: 'alice', isMe: true), 200);
+      }
+      return http.Response('{"posts":[${_postJson('p1', 'private')}]}', 200);
+    }));
+    api.cache.setActiveUser('u1');
+    final profile = api.loadProfile(null);
+    final feed = api.loadFeed(FeedScope.following);
+    await api.clearCache();
+    delayed.complete();
+    await profile;
+    await feed;
+    expect(api.cache.activeUserId, isEmpty);
+    api.cache.setActiveUser('u1');
+    expect(await api.cachedProfile(null), isNull);
+    expect(await api.cachedFeed(FeedScope.following), isEmpty);
   });
 
   test('profile repository caches profile and posts and tracks active user',
