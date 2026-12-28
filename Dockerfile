@@ -9,7 +9,7 @@ RUN go mod download
 COPY backend ./
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT}" -o /out/social-api ./cmd/api
 
-FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 LABEL org.opencontainers.image.source="https://github.com/AnkitChoudhary-1/social-app"
 LABEL org.opencontainers.image.title="social-app-api"
 RUN apk add --no-cache ca-certificates && addgroup -S app && adduser -S -G app app
