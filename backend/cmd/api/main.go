@@ -131,6 +131,9 @@ func main() {
 				if err := authSvc.PruneExpired(ctx); err != nil {
 					logger.Error("auth cleanup failed")
 				}
+				if socialSvc != nil && socialSvc.PruneReceipts(ctx) != nil {
+					logger.Error("delivery receipt cleanup failed")
+				}
 			}
 			prune()
 			ticker := time.NewTicker(time.Hour)

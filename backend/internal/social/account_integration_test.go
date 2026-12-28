@@ -69,15 +69,53 @@ func TestAccountExportAndDeletePostgres(t *testing.T) {
 	if _, err = svc.SetAvatar(ctx, aliceID, png); err != nil {
 		t.Fatal(err)
 	}
-	post, err := svc.CreatePost(ctx, aliceID, "hello export", png)
+	postCtx, err := svc.WithDelivery(ctx, aliceID, "aaf9558b-bb96-40cb-9571-aedbc9765100", "post:")
 	if err != nil {
 		t.Fatal(err)
+	}
+	post, err := svc.CreatePost(postCtx, aliceID, "hello export", png)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var receipt *Delivered
+	if _, err = svc.CreatePost(postCtx, aliceID, "hello export", png); !errors.As(err, &receipt) || receipt.ID != post.ID {
+		t.Fatalf("replayed post: %v", err)
 	}
 	if _, err = svc.CreateComment(ctx, bobID, post.ID, "nice post"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = svc.CreateStory(ctx, aliceID, "my story", png); err != nil {
+	storyCtx, err := svc.WithDelivery(ctx, aliceID, "aaf9558b-bb96-40cb-9571-aedbc9765101", "story:")
+	if err != nil {
 		t.Fatal(err)
+	}
+	story, err := svc.CreateStory(storyCtx, aliceID, "my story", png)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = svc.CreateStory(storyCtx, aliceID, "my story", png); !errors.As(err, &receipt) || receipt.ID != story.ID {
+		t.Fatalf("replayed story: %v", err)
+	}
+	bob, err := svc.Me(ctx, bobID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conv, err := svc.CreateConversation(ctx, aliceID, bob.Username)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mediaCtx, err := svc.WithDelivery(ctx, aliceID, "aaf9558b-bb96-40cb-9571-aedbc9765102", "media:"+conv.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg, err := svc.SendMediaMessage(mediaCtx, aliceID, conv.ID, "photo", "", png)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = svc.SendMediaMessage(mediaCtx, aliceID, conv.ID, "photo", "", png); !errors.As(err, &receipt) || receipt.ID != msg.ID {
+		t.Fatalf("replayed media: %v", err)
+	}
+	if media.count() != 4 {
+		t.Fatalf("expected four unique media objects, got %d", media.count())
 	}
 	if err = svc.CreateReport(ctx, bobID, "post", post.ID, "spam test"); err != nil {
 		t.Fatal(err)

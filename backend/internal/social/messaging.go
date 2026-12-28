@@ -573,6 +573,9 @@ SET last_message_at = GREATEST(COALESCE(last_message_at, $2::timestamptz), $2::t
 WHERE id = $1::uuid`, conversationID, createdAt); err != nil {
 		return Message{}, err
 	}
+	if err = recordDelivery(ctx, tx, userID, messageID); err != nil {
+		return Message{}, err
+	}
 	if err = tx.Commit(ctx); err != nil {
 		return Message{}, err
 	}
@@ -693,8 +696,15 @@ WHERE id = $1::uuid`, conversationID, createdAt); err != nil {
 		_ = s.Media.Delete(ctx, key)
 		return Message{}, err
 	}
-	if err = tx.Commit(ctx); err != nil {
+	if err = recordDelivery(ctx, tx, userID, messageID); err != nil {
 		_ = s.Media.Delete(ctx, key)
+		return Message{}, err
+	}
+	if err = tx.Commit(ctx); err != nil {
+		// A lost commit response does not prove that the transaction failed.
+		if errors.Is(err, pgx.ErrTxCommitRollback) {
+			_ = s.Media.Delete(ctx, key)
+		}
 		return Message{}, err
 	}
 	return s.getMessageForViewer(ctx, userID, messageID)

@@ -2,8 +2,11 @@ package social
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 const MaxPostImages = 10
@@ -145,8 +148,14 @@ VALUES ($1::uuid, $2, $3, $4, $5, $6, $7)`,
 		})
 	}
 
-	if err := tx.Commit(ctx); err != nil {
+	if err := recordDelivery(ctx, tx, userID, post.ID); err != nil {
 		cleanup()
+		return Post{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		if errors.Is(err, pgx.ErrTxCommitRollback) {
+			cleanup()
+		}
 		return Post{}, fmt.Errorf("commit post: %w", err)
 	}
 

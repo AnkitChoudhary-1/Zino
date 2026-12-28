@@ -42,8 +42,25 @@ func (s *Server) allowBucket(w http.ResponseWriter, r *http.Request, kind, value
 	return true
 }
 
+func (s *Server) startDelivery(w http.ResponseWriter, r *http.Request, user, kind string) (*http.Request, bool) {
+	if r.Method != http.MethodPut {
+		return r, true
+	}
+	ctx, err := s.social.WithDelivery(r.Context(), user, r.PathValue("requestID"), kind+":"+r.PathValue("id"))
+	if err != nil {
+		s.writeSocialError(w, err)
+		return r, false
+	}
+	return r.WithContext(ctx), true
+}
+
 func (s *Server) writeSocialError(w http.ResponseWriter, err error) {
+	var delivered *social.Delivered
 	switch {
+	case errors.As(err, &delivered):
+		writeJSON(w, http.StatusOK, map[string]any{"id": delivered.ID, "replayed": true})
+	case errors.Is(err, social.ErrDeliveryConflict):
+		writeError(w, http.StatusConflict, "invalid_delivery_id")
 	case errors.Is(err, social.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not_found")
 	case errors.Is(err, social.ErrUsernameTaken):
@@ -118,7 +135,10 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 		s.writeSocialError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, profile)
+	writeJSON(w, http.StatusOK, struct {
+		social.Profile
+		DeliveryVersion int `json:"delivery_version"`
+	}{profile, 1})
 }
 
 func (s *Server) updateMe(w http.ResponseWriter, r *http.Request) {
@@ -293,6 +313,9 @@ func (s *Server) createPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.allowBucket(w, r, "post-user", userID, 30, 15*time.Minute) {
+		return
+	}
+	if r, ok = s.startDelivery(w, r, userID, "post"); !ok {
 		return
 	}
 	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
@@ -519,6 +542,21 @@ func decodeOptionalJSONBody(w http.ResponseWriter, r *http.Request, target any) 
 		return false
 	}
 	return true
+}
+
+func (s *Server) suggestUsers(w http.ResponseWriter, r *http.Request) {
+	userID, ok := s.requireSocialUser(w, r)
+	if !ok || !s.allowBucket(w, r, "suggest-user", userID, 60, 15*time.Minute) {
+		return
+	}
+	ctx, cancel := contextTimeout(r)
+	defer cancel()
+	page, err := s.social.SuggestUsers(ctx, userID)
+	if err != nil {
+		s.writeSocialError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, page)
 }
 
 func (s *Server) searchUsers(w http.ResponseWriter, r *http.Request) {

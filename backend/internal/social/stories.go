@@ -110,8 +110,14 @@ func (s *Service) CreateStory(ctx context.Context, userID, rawCaption string, da
 		}
 	}
 
+	tx, err := s.DB.Begin(ctx)
+	if err != nil {
+		cleanup()
+		return StoryItem{}, err
+	}
+	defer tx.Rollback(ctx)
 	var item StoryItem
-	err = s.DB.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
 INSERT INTO stories(user_id, media_key, media_type, content_type, width, height, caption)
 VALUES($1::uuid, $2, $3, $4, $5, $6, $7)
 RETURNING id, user_id, media_type, content_type, width, height, caption, created_at, expires_at`,
@@ -122,6 +128,16 @@ RETURNING id, user_id, media_type, content_type, width, height, caption, created
 	)
 	if err != nil {
 		cleanup()
+		return StoryItem{}, err
+	}
+	if err = recordDelivery(ctx, tx, userID, item.ID); err != nil {
+		cleanup()
+		return StoryItem{}, err
+	}
+	if err = tx.Commit(ctx); err != nil {
+		if errors.Is(err, pgx.ErrTxCommitRollback) {
+			cleanup()
+		}
 		return StoryItem{}, err
 	}
 	item.MediaURL = storyMediaPath(item.ID)

@@ -65,6 +65,48 @@ func TestAccountHandlersPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	t.Run("outbox capability and duplicate acknowledgements", func(t *testing.T) {
+		handler := s.Handler()
+		request := func(method, path, body string, want int) map[string]any {
+			t.Helper()
+			req := httptest.NewRequest(method, path, strings.NewReader(body))
+			req.Header.Set("Authorization", "Bearer "+login.AccessToken)
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			var result map[string]any
+			if rec.Code != want || json.Unmarshal(rec.Body.Bytes(), &result) != nil {
+				t.Fatalf("%s %s: status=%d want=%d", method, path, rec.Code, want)
+			}
+			return result
+		}
+		me := request("GET", "/v1/me", "", 200)
+		if me["delivery_version"] != float64(1) || me["user_id"] != signup.UserID {
+			t.Fatal("delivery capability missing from profile")
+		}
+		var peer string
+		if err := pool.QueryRow(ctx, `INSERT INTO users(email,password_hash,email_verified_at)
+			VALUES ('peer@example.test','fixture',now()) RETURNING id`).Scan(&peer); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `UPDATE profiles SET username='peer', onboarded=true WHERE user_id=$1`, peer); err != nil {
+			t.Fatal(err)
+		}
+		conv, err := socialSvc.CreateConversation(ctx, signup.UserID, "peer")
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := "/v1/conversations/" + conv.ID + "/messages/requests/"
+		const body = `{"body":"queued reply"}`
+		request("PUT", path+"bad", body, 409)
+		path += "715bbf76-da2f-42a2-bf9a-3a30cb5ccb8f"
+		created := request("PUT", path, body, 201)
+		replay := request("PUT", path, body, 200)
+		if replay["replayed"] != true || created["id"] == nil || replay["id"] != created["id"] {
+			t.Fatal("retry did not acknowledge original message")
+		}
+	})
+
 	// Export returns 200 JSON without secret fields.
 	expRec := httptest.NewRecorder()
 	expReq := httptest.NewRequest(http.MethodGet, "/v1/me/export", nil)

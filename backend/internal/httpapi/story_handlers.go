@@ -20,6 +20,9 @@ func (s *Server) createStory(w http.ResponseWriter, r *http.Request) {
 	if !s.allowBucket(w, r, "story-create", user, 30, 15*time.Minute) {
 		return
 	}
+	if r, ok = s.startDelivery(w, r, user, "story"); !ok {
+		return
+	}
 	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || mediaType != "multipart/form-data" {
 		writeError(w, http.StatusUnsupportedMediaType, "multipart_required")

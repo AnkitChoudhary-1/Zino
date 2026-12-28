@@ -195,6 +195,9 @@ func (s *Server) sendMessage(w http.ResponseWriter, r *http.Request) {
 	if !s.allowBucket(w, r, "message-send", user, 300, 15*time.Minute) {
 		return
 	}
+	if r, ok = s.startDelivery(w, r, user, "text"); !ok {
+		return
+	}
 	var input struct {
 		Body      string `json:"body"`
 		ReplyToID string `json:"reply_to_id"`
@@ -222,6 +225,9 @@ func (s *Server) sendMediaMessage(w http.ResponseWriter, r *http.Request) {
 	if !s.allowBucket(w, r, "message-send", user, 120, 15*time.Minute) {
 		return
 	}
+	if r, ok = s.startDelivery(w, r, user, "media"); !ok {
+		return
+	}
 	rc := http.NewResponseController(w)
 	_ = rc.SetReadDeadline(time.Now().Add(15 * time.Minute))
 	_ = rc.SetWriteDeadline(time.Now().Add(15 * time.Minute))
@@ -230,6 +236,7 @@ func (s *Server) sendMediaMessage(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, apiError{Error: "invalid_media"})
 		return
 	}
+	defer r.MultipartForm.RemoveAll()
 	file, fh, err := r.FormFile("media")
 	if err != nil {
 		file, fh, err = r.FormFile("image")
@@ -253,7 +260,7 @@ func (s *Server) sendMediaMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	caption := r.FormValue("caption")
 	replyToID := r.FormValue("reply_to_id")
-	ctx, cancel := contextTimeout(r)
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
 	defer cancel()
 	message, err := s.social.SendMediaMessage(ctx, user, r.PathValue("id"), caption, replyToID, data, kind)
 	if err != nil {
